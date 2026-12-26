@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.7.4
-// @description Kinochilar.com uchun Lampa plagini (POST search, real maxPage, clean filters, YouTube notice)
+// @version     0.7.5
+// @description Kinochilar.com uchun Lampa plagini (POST search, strict non-movie filter, fallback results)
 // ==/UserScript==
 
 (function () {
@@ -289,18 +289,24 @@
     return Array.from(map.values());
   }
 
-  function isNonMovieUrl(href, title) {
+  function isServiceUrl(href, title) {
     if (!href.startsWith(SITE_BASE + "/")) return true;
     if (/\/top(?:[-_]?100)?\.html$/i.test(href)) return true;
-    if (/\/(kino-yangiliklari|sifat|player|user|index\.php|login|register|lostpassword|rules|mualliflarga|copyright|dmca|reklama|kontakty|o-sayte|feedback|qayta-aloqa|top-rated|yuqori-baholanganlar)\b/i.test(href)) return true;
+    if (/\/(sifat|player|user|index\.php|login|register|lostpassword|rules|mualliflarga|copyright|dmca|reklama|kontakty|o-sayte|feedback|qayta-aloqa|top-rated|yuqori-baholanganlar|saytda-reklama-joylashtirish)\b/i.test(href)) return true;
     if (/^(top\s*100|mualliflarga|qayta\s*aloqa|yuqori\s*baholanganlar|copyright|dmca|reklama)$/i.test(title.trim())) return true;
     return false;
   }
 
-  function parseList(html) {
+  function isNewsUrl(href) {
+    return /\/kino-yangiliklari\//i.test(href);
+  }
+
+  function parseList(html, options = {}) {
+    const isSearch = Boolean(options.isSearch);
     const doc = new DOMParser().parseFromString(html, "text/html");
     const pageSeen = new Set();
-    const items = [];
+    const movies = [];
+    const fallbackNews = [];
 
     doc.querySelectorAll('a[href*=".html"]').forEach((a) => {
       const rawHref = a.getAttribute("href") || "";
@@ -316,14 +322,23 @@
         a.textContent ||
         "";
       const cleanTitle = title.replace(/\s+/g, " ").trim();
-      if (!cleanTitle || cleanTitle.length < 2 || isNonMovieUrl(href, cleanTitle)) return;
+      if (!cleanTitle || cleanTitle.length < 2 || isServiceUrl(href, cleanTitle)) return;
 
       const poster = extractImgFromElement(cardRoot, a);
       pageSeen.add(href);
-      items.push({ title: cleanTitle, url: href, img: poster });
+
+      const item = { title: cleanTitle, url: href, img: poster, isNews: isNewsUrl(href) };
+      if (item.isNews) {
+        if (isSearch) fallbackNews.push(item);
+      } else {
+        movies.push(item);
+      }
     });
 
-    return items;
+    if (isSearch && movies.length === 0 && fallbackNews.length > 0) {
+      return fallbackNews;
+    }
+    return movies;
   }
 
   function playMp4(mp4Url, title) {
@@ -404,7 +419,7 @@
     if (!$) return;
     $("#kinochilar-search-modal").remove();
 
-    const presets = ["jang", "komediya", "serial", "multfilm", "uzbek", "drama", "fantastika"];
+    const presets = ["ishq", "qutqaruv", "vampir", "muhabbat", "qiroli", "hayot"];
     const modal = $(`
       <div id="kinochilar-search-modal" style="position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.84);display:flex;align-items:center;justify-content:center;padding:16px">
         <div style="width:100%;max-width:520px;background:#181818;border:1px solid rgba(255,255,255,0.2);border-radius:12px;padding:18px;color:#fff">
@@ -465,13 +480,14 @@
       const body = $('<div class="kinochilar-body" style="flex:1;min-height:0;overflow-y:auto"></div>');
       html.append(body);
 
-      const req = currentQuery
+      const isSearch = Boolean(currentQuery);
+      const req = isSearch
         ? fetchSearchHtml(currentQuery, currentPage)
         : fetchHtml(buildPageUrl(currentUrl || SITE_BASE, currentPage));
 
       req
         .then((pageHtml) => {
-          items = parseList(pageHtml);
+          items = parseList(pageHtml, { isSearch });
           maxPage = extractMaxPage(pageHtml, currentPage);
           this.build(body);
         })
@@ -524,12 +540,14 @@
 
       items.forEach((item) => {
         const initialSrc = item.img ? proxyImageUrl(item.img) : "";
+        const badge = item.isNews ? `<div style="font-size:10px;color:#f5a623;margin-top:4px">Yangilik</div>` : "";
         const card = $(`
           <div class="selector" style="width:180px;cursor:pointer;flex-shrink:0">
             <div style="width:180px;height:260px;border-radius:8px;background:linear-gradient(160deg,#262626,#141414);border:1px solid rgba(255,255,255,0.08);overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#bbb;font-size:12px;text-align:center;padding:8px;box-sizing:border-box">
               ${initialSrc ? `<img src="${initialSrc}" loading="lazy" style="width:100%;height:100%;object-fit:cover;display:block">` : `<div style="font-size:11px;opacity:0.6;margin-bottom:6px">POSTER YO‘Q</div><div>${item.title}</div>`}
             </div>
             <div style="margin-top:8px;font-size:14px;line-height:1.3">${item.title}</div>
+            ${badge}
           </div>
         `);
 
