@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.7.3
-// @description Kinochilar.com uchun Lampa plagini (real maxPage, clean filters, YouTube/serial notice)
+// @version     0.7.4
+// @description Kinochilar.com uchun Lampa plagini (POST search, real maxPage, clean filters, YouTube notice)
 // ==/UserScript==
 
 (function () {
@@ -201,6 +201,32 @@
     throw lastErr || new Error("Proxy javob bermadi");
   }
 
+  async function fetchSearchHtml(query, page = 1) {
+    const form = new URLSearchParams();
+    form.set("do", "search");
+    form.set("subaction", "search");
+    form.set("story", query);
+    if (page > 1) form.set("search_start", String(page));
+
+    const endpoint = buildEndpoint(WORKER_BASE, SITE_BASE + "/");
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: form.toString(),
+        cache: "no-store"
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return await res.text();
+    } catch (_) {
+      const getUrl = buildPageUrl(
+        `${SITE_BASE}/?do=search&subaction=search&story=${encodeURIComponent(query)}`,
+        page
+      );
+      return await fetchHtml(getUrl);
+    }
+  }
+
   function normalizeMediaUrl(raw) {
     if (!raw) return null;
     const cleaned = raw.replace(/\\\//g, "/").replace(/&amp;/g, "&").trim();
@@ -266,8 +292,8 @@
   function isNonMovieUrl(href, title) {
     if (!href.startsWith(SITE_BASE + "/")) return true;
     if (/\/top(?:[-_]?100)?\.html$/i.test(href)) return true;
-    if (/\/(kino-yangiliklari|sifat|player|user|index\.php|login|register|lostpassword|rules|mualliflarga|copyright|dmca|reklama|kontakty|o-sayte)\b/i.test(href)) return true;
-    if (/^(top\s*100|mualliflarga|copyright|dmca|reklama)$/i.test(title.trim())) return true;
+    if (/\/(kino-yangiliklari|sifat|player|user|index\.php|login|register|lostpassword|rules|mualliflarga|copyright|dmca|reklama|kontakty|o-sayte|feedback|qayta-aloqa|top-rated|yuqori-baholanganlar)\b/i.test(href)) return true;
+    if (/^(top\s*100|mualliflarga|qayta\s*aloqa|yuqori\s*baholanganlar|copyright|dmca|reklama)$/i.test(title.trim())) return true;
     return false;
   }
 
@@ -434,12 +460,16 @@
     const currentPath = currentUrl.replace(SITE_BASE, "") || "/";
     const currentPage = Math.max(1, Number(object.page) || 1);
 
-    const loadUrl = (targetUrl) => {
+    const loadContent = () => {
       if ($ && html.find) html.find(".kinochilar-body").remove();
       const body = $('<div class="kinochilar-body" style="flex:1;min-height:0;overflow-y:auto"></div>');
       html.append(body);
 
-      fetchHtml(targetUrl)
+      const req = currentQuery
+        ? fetchSearchHtml(currentQuery, currentPage)
+        : fetchHtml(buildPageUrl(currentUrl || SITE_BASE, currentPage));
+
+      req
         .then((pageHtml) => {
           items = parseList(pageHtml);
           maxPage = extractMaxPage(pageHtml, currentPage);
@@ -483,10 +513,7 @@
         html.append(bar);
       }
 
-      const baseTarget = currentQuery
-        ? `${SITE_BASE}/?do=search&subaction=search&story=${encodeURIComponent(currentQuery)}`
-        : currentUrl || SITE_BASE;
-      loadUrl(buildPageUrl(baseTarget, currentPage));
+      loadContent();
       return this.render();
     };
 
@@ -615,5 +642,12 @@
   }
   setTimeout(addMenuFallback, 1500);
 
-  window.KinochilarPlugin = { fetchHtml, extractMp4FromHtml, extractQualities, parseList, open: (q, p, pg) => openKinochilarActivity(q, p, pg) };
+  window.KinochilarPlugin = {
+    fetchHtml,
+    fetchSearchHtml,
+    extractMp4FromHtml,
+    extractQualities,
+    parseList,
+    open: (q, p, pg) => openKinochilarActivity(q, p, pg)
+  };
 })();
