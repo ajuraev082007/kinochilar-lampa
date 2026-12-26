@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.6.7
-// @description Kinochilar.com uchun Lampa plagini (TV-friendly)
+// @version     0.6.9
+// @description Kinochilar.com uchun Lampa plagini (bo'limlar + TV-friendly qidiruv)
 // ==/UserScript==
 
 (function () {
@@ -9,6 +9,14 @@
   const SITE_BASE = "https://kinochilar.com";
   const IMG_BASE = "https://img.kinochilar.com";
   const $ = window.$ || window.jQuery;
+
+  const CATEGORIES = [
+    { label: "Barchasi", path: "/" },
+    { label: "Kinolar", path: "/tarjima-kinolar/" },
+    { label: "Seriallar", path: "/tarjima-seriallar/" },
+    { label: "Multfilmlar", path: "/tarjima-multfilm/" },
+    { label: "Kolleksiyalar", path: "/kolleksiya/" }
+  ];
 
   const PROXIES = [
     WORKER_BASE,
@@ -212,7 +220,7 @@
 
   function isNonMovieUrl(href, title) {
     if (/\/top(?:[-_]?100)?\.html$/i.test(href)) return true;
-    if (/\/(top[-_]?100|top|kino-yangiliklari|sifat|player|user|index\.php|login|register|rules|serial|multfilmlar|kolleksiyalar|yangilari)\b/i.test(href)) return true;
+    if (/\/(kino-yangiliklari|sifat|player|user|index\.php|login|register|lostpassword|rules)\b/i.test(href)) return true;
     if (/^top\s*100$/i.test(title.trim())) return true;
     return false;
   }
@@ -300,23 +308,79 @@
     }
   }
 
-  function openKinochilarActivity(query) {
+  function openKinochilarActivity(query, path) {
     if (!window.Lampa || !Lampa.Activity) return;
+    const cat = CATEGORIES.find((c) => c.path === path);
+    const title = query
+      ? `Kinochilar: ${query}`
+      : cat && cat.path !== "/"
+        ? `Kinochilar — ${cat.label}`
+        : "Kinochilar";
     Lampa.Activity.push({
-      url: SITE_BASE,
-      title: query ? `Kinochilar: ${query}` : "Kinochilar",
+      url: toAbsUrl(path || "/"),
+      title,
       component: "kinochilar_view",
       search: query || "",
       page: 1
     });
   }
 
+  function openCustomSearchModal(initialQuery, onSubmit) {
+    if (!$) return;
+    $("#kinochilar-search-modal").remove();
+
+    const presets = ["jang", "komediya", "serial", "multfilm", "uzbek"];
+    const modal = $(`
+      <div id="kinochilar-search-modal" style="position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.82);display:flex;align-items:center;justify-content:center;padding:20px">
+        <div style="width:100%;max-width:540px;background:#181818;border:1px solid rgba(255,255,255,0.18);border-radius:12px;padding:20px;color:#fff">
+          <div style="font-size:18px;font-weight:700;margin-bottom:12px">Kino qidirish</div>
+          <input id="kinochilar-modal-input" type="text" value="${String(initialQuery || "").replace(/"/g, "&quot;")}" placeholder="Kino nomini kiriting..."
+            style="width:100%;box-sizing:border-box;padding:12px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.25);background:#101010;color:#fff;font-size:16px;outline:none">
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px">
+            ${presets.map((p) => `<div class="kc-preset selector" data-q="${p}" style="padding:6px 12px;border-radius:999px;background:#2a2a2a;font-size:13px;cursor:pointer">${p}</div>`).join("")}
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:18px">
+            <div class="kc-cancel selector" style="padding:10px 16px;border-radius:8px;background:#333;cursor:pointer">Yopish</div>
+            <div class="kc-ok selector" style="padding:10px 20px;border-radius:8px;background:#e50914;font-weight:600;cursor:pointer">Qidirish</div>
+          </div>
+        </div>
+      </div>
+    `);
+
+    const closeModal = () => {
+      modal.remove();
+      try { Lampa.Controller.toggle("content"); } catch (_) {}
+    };
+
+    const submitValue = (val) => {
+      const q = String(val || "").trim();
+      modal.remove();
+      try { Lampa.Controller.toggle("content"); } catch (_) {}
+      if (q && typeof onSubmit === "function") onSubmit(q);
+    };
+
+    modal.find(".kc-cancel").on("click hover:enter", closeModal);
+    modal.find(".kc-ok").on("click hover:enter", () => submitValue(modal.find("#kinochilar-modal-input").val()));
+    modal.find(".kc-preset").on("click hover:enter", function () {
+      submitValue($(this).attr("data-q"));
+    });
+    modal.find("#kinochilar-modal-input").on("keydown", (e) => {
+      if (e.key === "Enter" || e.keyCode === 13) submitValue(e.target.value);
+      if (e.key === "Escape" || e.keyCode === 27) closeModal();
+    });
+
+    $("body").append(modal);
+    setTimeout(() => {
+      try { modal.find("#kinochilar-modal-input").focus(); } catch (_) {}
+    }, 50);
+  }
+
   function KinochilarComponent(object) {
     const scroll = new Lampa.Scroll({ mask: true, over: true });
     const html = $ ? $('<div class="kinochilar-wrap" style="height:100%;overflow:hidden;display:flex;flex-direction:column"></div>') : document.createElement("div");
     let items = [];
-    let currentQuery = (object.search || "").trim();
-    let searchLock = false;
+    const currentQuery = (object.search || "").trim();
+    const currentUrl = toAbsUrl(object.url || "/");
 
     const loadUrl = (targetUrl) => {
       if ($ && html.find) html.find(".kinochilar-body").remove();
@@ -335,62 +399,40 @@
         });
     };
 
-    const openSearchInput = () => {
-      if (searchLock) return;
-      if (document.querySelector(".keyboard")) return;
-      searchLock = true;
-
-      const release = () => {
-        setTimeout(() => { searchLock = false; }, 350);
-      };
-
-      const applyQuery = (val) => {
-        const q = String(val || "").trim();
-        release();
-        if (!q) return;
-        openKinochilarActivity(q);
-      };
-
-      try {
-        if (window.Lampa && Lampa.Input && typeof Lampa.Input.edit === "function") {
-          Lampa.Input.edit(
-            { title: "Kino qidirish", value: currentQuery, free: true, nosave: true },
-            (value) => applyQuery(value),
-            () => {
-              release();
-              try { Lampa.Controller.toggle("content"); } catch (_) {}
-            }
-          );
-          return;
-        }
-      } catch (_) {}
-
-      const val = window.prompt("Kino nomini kiriting:", currentQuery || "");
-      if (val !== null) applyQuery(val);
-      else release();
-    };
-
     this.create = function () {
       if ($) {
         const bar = $(`
-          <div style="display:flex;gap:10px;padding:12px 16px;align-items:center;background:rgba(255,255,255,0.04)">
-            <div class="kinochilar-search-btn selector" style="flex:1;padding:10px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:#181818;color:#fff;font-size:15px;cursor:pointer">
-              ${currentQuery ? "Qidiruv: " + currentQuery.replace(/</g, "&lt;") : "Kino qidirish (bosing)..."}
+          <div style="display:flex;flex-direction:column;gap:8px;padding:12px 16px;background:rgba(255,255,255,0.04)">
+            <div style="display:flex;gap:10px;align-items:center">
+              <div class="kinochilar-search-btn selector" style="flex:1;padding:10px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:#181818;color:#fff;font-size:15px;cursor:pointer">
+                ${currentQuery ? "Qidiruv: " + currentQuery.replace(/</g, "&lt;") : "Kino qidirish (bosing)..."}
+              </div>
+              <div class="kinochilar-reset-btn selector" style="padding:10px 14px;border-radius:8px;background:#333;color:#fff;cursor:pointer">Barchasi</div>
             </div>
-            <div class="kinochilar-reset-btn selector" style="padding:10px 14px;border-radius:8px;background:#333;color:#fff;cursor:pointer">Barchasi</div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px">
+              ${CATEGORIES.map((c) => {
+                const active = !currentQuery && currentUrl.endsWith(c.path);
+                return `<div class="kc-cat-btn selector" data-path="${c.path}" style="padding:6px 12px;border-radius:999px;background:${active ? "#e50914" : "#262626"};color:#fff;font-size:13px;cursor:pointer">${c.label}</div>`;
+              }).join("")}
+            </div>
           </div>
         `);
 
-        bar.find(".kinochilar-search-btn").on("hover:enter click", openSearchInput);
+        bar.find(".kinochilar-search-btn").on("hover:enter click", () => {
+          openCustomSearchModal(currentQuery, (q) => openKinochilarActivity(q, "/"));
+        });
         bar.find(".kinochilar-reset-btn").on("hover:enter click", () => {
-          openKinochilarActivity("");
+          openKinochilarActivity("", "/");
+        });
+        bar.find(".kc-cat-btn").on("hover:enter click", function () {
+          openKinochilarActivity("", $(this).attr("data-path") || "/");
         });
         html.append(bar);
       }
 
       const targetUrl = currentQuery
         ? `${SITE_BASE}/?do=search&subaction=search&story=${encodeURIComponent(currentQuery)}`
-        : object.url || SITE_BASE;
+        : currentUrl || SITE_BASE;
       loadUrl(targetUrl);
       return this.render();
     };
@@ -450,6 +492,7 @@
     this.pause = () => {};
     this.stop = () => {};
     this.destroy = () => {
+      $("#kinochilar-search-modal").remove();
       try { scroll.destroy(); } catch (_) {}
       try { if ($ && html.remove) html.remove(); } catch (_) {}
     };
@@ -465,7 +508,7 @@
         <div class="menu__text">Kinochilar</div>
       </li>
     `);
-    item.on("hover:enter click", () => openKinochilarActivity(""));
+    item.on("hover:enter click", () => openKinochilarActivity("", "/"));
     menuList.append(item);
   }
 
@@ -478,7 +521,7 @@
       const menuPayload = {
         title: "Kinochilar",
         icon: '<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M4 6h16v12H4z"/></svg>',
-        onSelect: () => openKinochilarActivity("")
+        onSelect: () => openKinochilarActivity("", "/")
       };
       if (Lampa.Menu && typeof Lampa.Menu.add === "function") Lampa.Menu.add(menuPayload);
       else if (Lampa.Menu && typeof Lampa.Menu.buttons === "function") {
