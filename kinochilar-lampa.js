@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.6.5
-// @description Kinochilar.com uchun Lampa plagini (720p/1080p)
+// @version     0.6.6
+// @description Kinochilar.com uchun Lampa plagini (TV-friendly)
 // ==/UserScript==
 
 (function () {
@@ -64,28 +64,14 @@
   function extractImgFromElement(container, linkEl) {
     const candidates = [];
     const imgs = [];
-    if (container && container.querySelectorAll) {
-      imgs.push(...container.querySelectorAll("img"));
-    }
-    if (linkEl && linkEl.querySelectorAll) {
-      imgs.push(...linkEl.querySelectorAll("img"));
-    }
+    if (container && container.querySelectorAll) imgs.push(...container.querySelectorAll("img"));
+    if (linkEl && linkEl.querySelectorAll) imgs.push(...linkEl.querySelectorAll("img"));
 
     imgs.forEach((img) => {
-      [
-        "data-src",
-        "data-original",
-        "data-lazy-src",
-        "data-echo",
-        "data-bg",
-        "src"
-      ].forEach((attr) => {
+      ["data-src", "data-original", "data-lazy-src", "data-echo", "data-bg", "src"].forEach((attr) => {
         const v = img.getAttribute(attr);
-        if (v && !isPlaceholderImg(v)) {
-          candidates.push(v);
-        }
+        if (v && !isPlaceholderImg(v)) candidates.push(v);
       });
-
       const srcset = img.getAttribute("srcset");
       if (srcset) {
         const firstPart = srcset.split(",")[0].trim().split(/\s+/)[0];
@@ -93,10 +79,7 @@
       }
     });
 
-    const bgNodes = [];
-    if (container && container.querySelectorAll) {
-      bgNodes.push(...container.querySelectorAll("[style*='background']"));
-    }
+    const bgNodes = container && container.querySelectorAll ? [...container.querySelectorAll("[style*='background']")] : [];
     bgNodes.forEach((el) => {
       const st = el.getAttribute("style") || "";
       const m = st.match(/url\(["']?([^"')]+)["']?\)/i);
@@ -108,23 +91,14 @@
 
   function fetchGet(url, timeoutMs = 8000) {
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = setTimeout(() => {
-      if (ctrl) ctrl.abort();
-    }, timeoutMs);
-
-    return fetch(url, {
-      cache: "no-store",
-      signal: ctrl ? ctrl.signal : undefined
-    })
+    const timer = setTimeout(() => { if (ctrl) ctrl.abort(); }, timeoutMs);
+    return fetch(url, { cache: "no-store", signal: ctrl ? ctrl.signal : undefined })
       .then(async (res) => {
         clearTimeout(timer);
         if (!res.ok) throw new Error("HTTP " + res.status);
         return await res.text();
       })
-      .catch((err) => {
-        clearTimeout(timer);
-        throw err;
-      });
+      .catch((err) => { clearTimeout(timer); throw err; });
   }
 
   function xhrGet(url, timeoutMs = 8000) {
@@ -133,108 +107,56 @@
         const xhr = new XMLHttpRequest();
         xhr.open("GET", url, true);
         xhr.timeout = timeoutMs;
-        xhr.onload = () => {
-          if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.responseText);
-          else reject(new Error("HTTP " + xhr.status));
-        };
+        xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve(xhr.responseText) : reject(new Error("HTTP " + xhr.status)));
         xhr.onerror = () => reject(new Error("XHR error"));
         xhr.ontimeout = () => reject(new Error("XHR timeout"));
         xhr.send();
-      } catch (e) {
-        reject(e);
-      }
+      } catch (e) { reject(e); }
     });
   }
 
   function lampaRequestGet(endpoint, timeoutMs = 8000) {
     return new Promise((resolve, reject) => {
-      if (!window.Lampa || !Lampa.Reguest) {
-        reject(new Error("Lampa.Reguest unavailable"));
-        return;
-      }
+      if (!window.Lampa || !Lampa.Reguest) return reject(new Error("Lampa.Reguest unavailable"));
       let done = false;
-      const timer = setTimeout(() => {
-        if (!done) {
-          done = true;
-          reject(new Error("Lampa.Reguest timeout"));
-        }
-      }, timeoutMs);
-
+      const timer = setTimeout(() => { if (!done) { done = true; reject(new Error("timeout")); } }, timeoutMs);
       try {
         const req = new Lampa.Reguest();
         req.native(
           endpoint,
-          (text) => {
-            if (done) return;
-            done = true;
-            clearTimeout(timer);
-            resolve(typeof text === "string" ? text : JSON.stringify(text));
-          },
-          (err) => {
-            if (done) return;
-            done = true;
-            clearTimeout(timer);
-            reject(err || new Error("Lampa.Reguest error"));
-          }
+          (text) => { if (done) return; done = true; clearTimeout(timer); resolve(typeof text === "string" ? text : JSON.stringify(text)); },
+          (err) => { if (done) return; done = true; clearTimeout(timer); reject(err || new Error("error")); }
         );
-      } catch (e) {
-        clearTimeout(timer);
-        reject(e);
-      }
+      } catch (e) { clearTimeout(timer); reject(e); }
     });
   }
 
   function buildEndpoint(base, rawUrl) {
     let cleanBase = String(base || "").trim();
     const encoded = encodeURIComponent(rawUrl);
-
     if (cleanBase.includes("?url=")) return cleanBase + encoded;
     if (cleanBase.endsWith("=") || cleanBase.endsWith("?")) return cleanBase + encoded;
-    cleanBase = cleanBase.replace(/\/+$/, "");
-    return `${cleanBase}/?url=${encoded}`;
+    return `${cleanBase.replace(/\/+$/, "")}/?url=${encoded}`;
   }
 
   async function fetchHtml(urlOrPath, retriesPerProxy = 1) {
     const fullUrl = toAbsUrl(urlOrPath);
     let lastErr;
-
     for (const base of PROXIES) {
       const endpoint = buildEndpoint(base, fullUrl);
-
       for (let attempt = 0; attempt <= retriesPerProxy; attempt++) {
-        try {
-          return await fetchGet(endpoint, 8000);
-        } catch (err) {
-          lastErr = err;
-        }
-
-        try {
-          return await xhrGet(endpoint, 8000);
-        } catch (err) {
-          lastErr = err;
-        }
-
-        if (attempt < retriesPerProxy) {
-          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
-        }
+        try { return await fetchGet(endpoint, 8000); } catch (e) { lastErr = e; }
+        try { return await xhrGet(endpoint, 8000); } catch (e) { lastErr = e; }
+        if (attempt < retriesPerProxy) await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
       }
-
-      try {
-        return await lampaRequestGet(endpoint, 8000);
-      } catch (err) {
-        lastErr = err;
-      }
+      try { return await lampaRequestGet(endpoint, 8000); } catch (e) { lastErr = e; }
     }
-
-    throw lastErr || new Error("Barcha proxy javob bermadi");
+    throw lastErr || new Error("Proxy javob bermadi");
   }
 
   function normalizeMediaUrl(raw) {
     if (!raw) return null;
-    const cleaned = raw
-      .replace(/\\\//g, "/")
-      .replace(/&amp;/g, "&")
-      .trim();
+    const cleaned = raw.replace(/\\\//g, "/").replace(/&amp;/g, "&").trim();
     try {
       const decoded = decodeURIComponent(cleaned);
       if (/^https?:\/\//i.test(decoded)) return decoded;
@@ -249,18 +171,11 @@
       /data-(?:file|src|video)=["'](https?:\/\/[^"'\s<>]+?\.(?:mp4|m3u8)[^"'\s<>]*)["']/i,
       /https?:\/\/[^\s"'<>]+?\.(?:mp4|m3u8)[^\s"'<>]*/i
     ];
-
     for (let i = 0; i < patterns.length; i++) {
-      const re = patterns[i];
-      const m = html.match(re);
-      if (m && m[1]) {
-        const url = normalizeMediaUrl(m[1]);
-        if (url) return url;
-      }
-      if (i === 3 && m && m[0]) {
-        const url = normalizeMediaUrl(m[0]);
-        if (url) return url;
-      }
+      const m = html.match(patterns[i]);
+      const raw = i === 3 ? m && m[0] : m && m[1];
+      const url = normalizeMediaUrl(raw);
+      if (url) return url;
     }
     return null;
   }
@@ -274,31 +189,24 @@
     const map = new Map();
 
     const directMp4 = extractMp4FromHtml(html);
-    if (directMp4) {
-      map.set("Avto / Asosiy", { title: "Avto / Asosiy", url: pageUrl, mp4: directMp4 });
-    }
+    if (directMp4) map.set("Avto / Asosiy", { title: "Avto / Asosiy", url: pageUrl, mp4: directMp4 });
 
     doc.querySelectorAll('a[href*="/sifat/"]').forEach((a) => {
       const href = toAbsUrl(a.getAttribute("href"));
       const m = href.match(/\/sifat\/([a-z0-9]+)\.html/i);
       const label = m ? m[1].toUpperCase() + "p" : (a.textContent || "").trim() || "Sifat";
-      if (!map.has(label)) {
-        map.set(label, { title: label, url: href, mp4: null });
-      }
+      if (!map.has(label)) map.set(label, { title: label, url: href, mp4: null });
     });
 
     if (!map.size && hasOnlyYouTube(html)) {
       map.set("YouTube", { title: "Faqat YouTube (pleerda ochilmaydi)", url: pageUrl, youtubeOnly: true });
     }
-
     return Array.from(map.values());
   }
 
   function isNonMovieUrl(href, title) {
     if (/\/top(?:[-_]?100)?\.html$/i.test(href)) return true;
-    if (/\/(top[-_]?100|top|kino-yangiliklari|sifat|player|user|index\.php|login|register|rules|serial|multfilmlar|kolleksiyalar|yangilari)\b/i.test(href)) {
-      return true;
-    }
+    if (/\/(top[-_]?100|top|kino-yangiliklari|sifat|player|user|index\.php|login|register|rules|serial|multfilmlar|kolleksiyalar|yangilari)\b/i.test(href)) return true;
     if (/^top\s*100$/i.test(title.trim())) return true;
     return false;
   }
@@ -310,8 +218,7 @@
 
     doc.querySelectorAll('a[href*=".html"]').forEach((a) => {
       const href = toAbsUrl(a.getAttribute("href"));
-      if (!href.includes("kinochilar.com/")) return;
-      if (seen.has(href)) return;
+      if (!href.includes("kinochilar.com/") || seen.has(href)) return;
 
       const cardRoot = a.closest(".short, .movie, .film, .item, .card, article, li") || a.parentElement || a;
       const imgEl = cardRoot.querySelector("img") || a.querySelector("img");
@@ -322,8 +229,7 @@
         a.textContent ||
         "";
       const cleanTitle = title.replace(/\s+/g, " ").trim();
-      if (!cleanTitle || cleanTitle.length < 2) return;
-      if (isNonMovieUrl(href, cleanTitle)) return;
+      if (!cleanTitle || cleanTitle.length < 2 || isNonMovieUrl(href, cleanTitle)) return;
 
       const poster = extractImgFromElement(cardRoot, a);
       seen.add(href);
@@ -335,10 +241,7 @@
 
   function playMp4(mp4Url, title) {
     if (window.Lampa && Lampa.Player && typeof Lampa.Player.play === "function") {
-      Lampa.Player.play({
-        title: title || "Kinochilar",
-        url: mp4Url
-      });
+      Lampa.Player.play({ title: title || "Kinochilar", url: mp4Url });
     } else {
       notify("Lampa pleer topilmadi");
     }
@@ -348,7 +251,6 @@
     try {
       const html = await fetchHtml(item.url);
       const qualities = extractQualities(html, item.url);
-
       if (!qualities.length) {
         notify("Video havolasi topilmadi");
         return;
@@ -356,7 +258,7 @@
 
       const pickAndPlay = async (q) => {
         if (q.youtubeOnly) {
-          notify("Bu sahifada faqat YouTube embed bor, pleerda ochilmaydi");
+          notify("Faqat YouTube embed (MP4 yo‘q)");
           return;
         }
         let mp4 = q.mp4;
@@ -364,7 +266,7 @@
           const subHtml = await fetchHtml(q.url);
           mp4 = extractMp4FromHtml(subHtml);
           if (!mp4 && hasOnlyYouTube(subHtml)) {
-            notify("Bu sahifada faqat YouTube embed bor, pleerda ochilmaydi");
+            notify("Faqat YouTube embed (MP4 yo‘q)");
             return;
           }
         }
@@ -375,17 +277,13 @@
         playMp4(mp4, `${item.title} (${q.title})`);
       };
 
-      if (qualities.length === 1 || !window.Lampa || !Lampa.Select) {
-        return pickAndPlay(qualities[0]);
-      }
+      if (qualities.length === 1 || !window.Lampa || !Lampa.Select) return pickAndPlay(qualities[0]);
 
       Lampa.Select.show({
         title: "Sifatni tanlang",
         items: qualities.map((q) => ({ title: q.title, quality: q })),
         onSelect: (selected) => pickAndPlay(selected.quality),
-        onBack: () => {
-          try { Lampa.Controller.toggle("content"); } catch (_) {}
-        }
+        onBack: () => { try { Lampa.Controller.toggle("content"); } catch (_) {} }
       });
     } catch (_) {
       notify("Kino ochishda xato");
@@ -397,11 +295,10 @@
     const html = $ ? $('<div class="kinochilar-wrap" style="height:100%;overflow:hidden;display:flex;flex-direction:column"></div>') : document.createElement("div");
     let items = [];
     let currentQuery = (object.search || "").trim();
+    let searchBusy = false;
 
     const loadUrl = (targetUrl) => {
-      if ($ && html.find) {
-        html.find(".kinochilar-body").remove();
-      }
+      if ($ && html.find) html.find(".kinochilar-body").remove();
       const body = $('<div class="kinochilar-body" style="flex:1;min-height:0;overflow-y:auto"></div>');
       html.append(body);
 
@@ -426,24 +323,33 @@
     };
 
     const openSearchInput = () => {
-      if (window.Lampa && Lampa.Input && typeof Lampa.Input.edit === "function") {
-        Lampa.Input.edit(
-          {
-            title: "Kino qidirish",
-            value: currentQuery,
-            free: true,
-            nosave: true
-          },
-          (value) => {
-            runSearch(value || "");
-            try { Lampa.Controller.toggle("content"); } catch (_) {}
-          }
-        );
-        return;
-      }
+      if (searchBusy) return;
+      searchBusy = true;
 
-      const val = window.prompt("Kino nomini kiriting:", currentQuery || "");
-      if (val !== null) runSearch(val);
+      const fallbackPrompt = () => {
+        searchBusy = false;
+        const val = window.prompt("Kino nomini kiriting:", currentQuery || "");
+        if (val !== null) runSearch(val);
+        try { Lampa.Controller.toggle("content"); } catch (_) {}
+      };
+
+      setTimeout(() => {
+        try {
+          if (window.Lampa && Lampa.Input && typeof Lampa.Input.edit === "function") {
+            Lampa.Input.edit(
+              { title: "Kino qidirish", value: currentQuery, free: true, nosave: true },
+              (value) => {
+                searchBusy = false;
+                runSearch(value || "");
+                try { Lampa.Controller.toggle("content"); } catch (_) {}
+              }
+            );
+            setTimeout(() => { searchBusy = false; }, 1200);
+            return;
+          }
+        } catch (_) {}
+        fallbackPrompt();
+      }, 60);
     };
 
     this.create = function () {
@@ -457,16 +363,12 @@
           </div>
         `);
 
-        const searchBtn = bar.find(".kinochilar-search-btn");
-        const resetBtn = bar.find(".kinochilar-reset-btn");
-
-        searchBtn.on("hover:enter click", openSearchInput);
-        resetBtn.on("hover:enter click", () => {
+        bar.find(".kinochilar-search-btn").on("hover:enter click", openSearchInput);
+        bar.find(".kinochilar-reset-btn").on("hover:enter click", () => {
           currentQuery = "";
-          searchBtn.text("Kino qidirish (bosing)...");
+          bar.find(".kinochilar-search-btn").text("Kino qidirish (bosing)...");
           runSearch("");
         });
-
         html.append(bar);
       }
 
@@ -474,17 +376,13 @@
         ? `${SITE_BASE}/?do=search&subaction=search&story=${encodeURIComponent(currentQuery)}`
         : object.url || SITE_BASE;
       loadUrl(targetUrl);
-
       return this.render();
     };
 
     this.build = function (body) {
       if (!$) return;
       const grid = $('<div class="kinochilar-grid" style="display:flex;flex-wrap:wrap;gap:16px;padding:16px;padding-bottom:80px"></div>');
-
-      if (!items.length) {
-        grid.append('<div style="padding:20px">Hech narsa topilmadi</div>');
-      }
+      if (!items.length) grid.append('<div style="padding:20px">Hech narsa topilmadi</div>');
 
       items.forEach((item) => {
         const initialSrc = item.img ? proxyImageUrl(item.img) : "";
@@ -502,14 +400,9 @@
         imgNode.on("error", function () {
           step += 1;
           const cur = item.img || "";
-          if (step === 1 && cur) {
-            this.src = cur;
-          } else if (step === 2 && cur.includes("img.kinochilar.com")) {
-            this.src = cur.replace("https://img.kinochilar.com", SITE_BASE);
-          } else {
-            this.style.display = "none";
-            this.parentElement.textContent = item.title;
-          }
+          if (step === 1 && cur) this.src = cur;
+          else if (step === 2 && cur.includes("img.kinochilar.com")) this.src = cur.replace("https://img.kinochilar.com", SITE_BASE);
+          else { this.style.display = "none"; this.parentElement.textContent = item.title; }
         });
 
         card.on("hover:enter click", () => openMovie(item));
@@ -548,25 +441,16 @@
 
   function openKinochilarActivity(query) {
     if (!window.Lampa || !Lampa.Activity) return;
-    Lampa.Activity.push({
-      url: SITE_BASE,
-      title: "Kinochilar",
-      component: "kinochilar_view",
-      search: query || "",
-      page: 1
-    });
+    Lampa.Activity.push({ url: SITE_BASE, title: "Kinochilar", component: "kinochilar_view", search: query || "", page: 1 });
   }
 
   function addMenuFallback() {
     if (!$ || document.getElementById("kinochilar-menu-item")) return;
     const menuList = $(".menu .menu__list").first();
     if (!menuList.length) return;
-
     const item = $(`
       <li id="kinochilar-menu-item" class="menu__item selector" data-action="kinochilar">
-        <div class="menu__ico">
-          <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M4 6h16v12H4z"/></svg>
-        </div>
+        <div class="menu__ico"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M4 6h16v12H4z"/></svg></div>
         <div class="menu__text">Kinochilar</div>
       </li>
     `);
@@ -576,28 +460,21 @@
 
   let initialized = false;
   function initPlugin() {
-    if (initialized) return;
-    if (!window.Lampa || !Lampa.Component) return;
-
+    if (initialized || !window.Lampa || !Lampa.Component) return;
     try {
       initialized = true;
       Lampa.Component.add("kinochilar_view", KinochilarComponent);
-
       const menuPayload = {
         title: "Kinochilar",
         icon: '<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M4 6h16v12H4z"/></svg>',
         onSelect: () => openKinochilarActivity("")
       };
-
-      if (Lampa.Menu && typeof Lampa.Menu.add === "function") {
-        Lampa.Menu.add(menuPayload);
-      } else if (Lampa.Menu && typeof Lampa.Menu.buttons === "function") {
+      if (Lampa.Menu && typeof Lampa.Menu.add === "function") Lampa.Menu.add(menuPayload);
+      else if (Lampa.Menu && typeof Lampa.Menu.buttons === "function") {
         const list = Lampa.Menu.buttons();
         if (Array.isArray(list)) list.push(menuPayload);
         addMenuFallback();
-      } else {
-        addMenuFallback();
-      }
+      } else addMenuFallback();
     } catch (_) {
       addMenuFallback();
       notify("Kinochilar menyu zaxira rejimda");
@@ -606,21 +483,9 @@
 
   initPlugin();
   if (window.Lampa && Lampa.Listener && typeof Lampa.Listener.follow === "function") {
-    Lampa.Listener.follow("app", (e) => {
-      if (e.type === "ready") {
-        initPlugin();
-        addMenuFallback();
-      }
-    });
+    Lampa.Listener.follow("app", (e) => { if (e.type === "ready") { initPlugin(); addMenuFallback(); } });
   }
-
   setTimeout(addMenuFallback, 1500);
 
-  window.KinochilarPlugin = {
-    fetchHtml,
-    extractMp4FromHtml,
-    extractQualities,
-    parseList,
-    open: openKinochilarActivity
-  };
+  window.KinochilarPlugin = { fetchHtml, extractMp4FromHtml, extractQualities, parseList, open: openKinochilarActivity };
 })();
