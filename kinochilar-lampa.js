@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.7.1
-// @description Kinochilar.com uchun Lampa plagini (clean pagination, posters, TV-friendly search)
+// @version     0.7.2
+// @description Kinochilar.com uchun Lampa plagini (fixed parser, clean pagination, TV-friendly search)
 // ==/UserScript==
 
 (function () {
@@ -24,9 +24,6 @@
     "https://api.allorigins.win/raw?url=",
     "https://corsproxy.io/?"
   ];
-
-  // Bo'lim/qidiruv bo'yicha ko'rilgan URL'larni saqlash (sahifalar kesishmasligi uchun)
-  const seenByContext = new Map();
 
   function notify(msg) {
     try {
@@ -247,26 +244,22 @@
   }
 
   function isNonMovieUrl(href, title) {
+    if (!href.startsWith(SITE_BASE + "/")) return true;
     if (/\/top(?:[-_]?100)?\.html$/i.test(href)) return true;
     if (/\/(kino-yangiliklari|sifat|player|user|index\.php|login|register|lostpassword|rules)\b/i.test(href)) return true;
     if (/^top\s*100$/i.test(title.trim())) return true;
     return false;
   }
 
-  function parseList(html, contextKey, page) {
+  function parseList(html) {
     const doc = new DOMParser().parseFromString(html, "text/html");
     const pageSeen = new Set();
     const items = [];
 
-    if (page === 1) seenByContext.set(contextKey, new Set());
-    const globalSeen = seenByContext.get(contextKey) || new Set();
-
-    // Asosiy kontent blokini ustuvor olamiz (sidebar/header takrorlarini kamaytirish uchun)
-    const root = doc.querySelector("#dle-content, .dle-content, .content, main") || doc;
-
-    root.querySelectorAll('a[href*=".html"]').forEach((a) => {
-      const href = toAbsUrl(a.getAttribute("href"));
-      if (!href.includes("kinochilar.com/") || pageSeen.has(href)) return;
+    doc.querySelectorAll('a[href*=".html"]').forEach((a) => {
+      const rawHref = a.getAttribute("href") || "";
+      const href = toAbsUrl(rawHref);
+      if (!href || pageSeen.has(href)) return;
 
       const cardRoot = a.closest(".short, .movie, .film, .item, .card, article, li") || a.parentElement || a;
       const imgEl = cardRoot.querySelector("img") || a.querySelector("img");
@@ -281,15 +274,9 @@
 
       const poster = extractImgFromElement(cardRoot, a);
       pageSeen.add(href);
-
-      // 2+ sahifada avvalgi sahifada chiqqan kartalarni o'tkazib yuboramiz
-      if (page > 1 && globalSeen.has(href)) return;
-      globalSeen.add(href);
-
       items.push({ title: cleanTitle, url: href, img: poster });
     });
 
-    seenByContext.set(contextKey, globalSeen);
     return items;
   }
 
@@ -371,23 +358,17 @@
     $("#kinochilar-search-modal").remove();
 
     const presets = ["jang", "komediya", "serial", "multfilm", "uzbek", "drama", "fantastika"];
-    const keys = "qwertyuiopasdfghjklzxcvbnm".split("");
     const modal = $(`
-      <div id="kinochilar-search-modal" style="position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.86);display:flex;align-items:center;justify-content:center;padding:16px">
-        <div style="width:100%;max-width:640px;background:#181818;border:1px solid rgba(255,255,255,0.2);border-radius:12px;padding:18px;color:#fff">
-          <div style="font-size:18px;font-weight:700;margin-bottom:10px">Kino qidirish (TV pult + klaviatura)</div>
+      <div id="kinochilar-search-modal" style="position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.84);display:flex;align-items:center;justify-content:center;padding:16px">
+        <div style="width:100%;max-width:520px;background:#181818;border:1px solid rgba(255,255,255,0.2);border-radius:12px;padding:18px;color:#fff">
+          <div style="font-size:18px;font-weight:700;margin-bottom:10px">Kino qidirish</div>
           <input id="kinochilar-modal-input" type="text" value="${String(initialQuery || "").replace(/"/g, "&quot;")}" placeholder="Kino nomini kiriting..."
             style="width:100%;box-sizing:border-box;padding:12px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.28);background:#101010;color:#fff;font-size:16px;outline:none">
-          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px">
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:12px">
             ${presets.map((p) => `<div class="kc-preset selector" data-q="${p}" style="padding:6px 12px;border-radius:999px;background:#2b2b2b;font-size:13px;cursor:pointer">${p}</div>`).join("")}
           </div>
-          <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:10px">
-            ${keys.map((k) => `<div class="kc-key selector" data-k="${k}" style="width:36px;height:36px;display:flex;align-items:center;justify-content:center;border-radius:6px;background:#222;font-size:14px;cursor:pointer">${k}</div>`).join("")}
-            <div class="kc-space selector" style="padding:0 12px;height:36px;display:flex;align-items:center;border-radius:6px;background:#222;font-size:13px;cursor:pointer">Bo‘sh joy</div>
-            <div class="kc-back selector" style="padding:0 12px;height:36px;display:flex;align-items:center;border-radius:6px;background:#3a2222;font-size:13px;cursor:pointer">⌫</div>
-            <div class="kc-clear selector" style="padding:0 12px;height:36px;display:flex;align-items:center;border-radius:6px;background:#333;font-size:13px;cursor:pointer">Tozalash</div>
-          </div>
           <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px">
+            <div class="kc-clear selector" style="padding:10px 14px;border-radius:8px;background:#333;cursor:pointer">Tozalash</div>
             <div class="kc-cancel selector" style="padding:10px 16px;border-radius:8px;background:#333;cursor:pointer">Yopish</div>
             <div class="kc-ok selector" style="padding:10px 22px;border-radius:8px;background:#e50914;font-weight:600;cursor:pointer">Qidirish</div>
           </div>
@@ -407,11 +388,6 @@
       if (q && typeof onSubmit === "function") onSubmit(q);
     };
 
-    modal.find(".kc-key").on("click hover:enter", function () {
-      inputEl.val((inputEl.val() || "") + $(this).attr("data-k"));
-    });
-    modal.find(".kc-space").on("click hover:enter", () => inputEl.val((inputEl.val() || "") + " "));
-    modal.find(".kc-back").on("click hover:enter", () => inputEl.val(String(inputEl.val() || "").slice(0, -1)));
     modal.find(".kc-clear").on("click hover:enter", () => inputEl.val(""));
     modal.find(".kc-cancel").on("click hover:enter", closeModal);
     modal.find(".kc-ok").on("click hover:enter", () => submitValue(inputEl.val()));
@@ -435,7 +411,6 @@
     const currentUrl = stripPageSuffix(toAbsUrl(object.url || "/"));
     const currentPath = currentUrl.replace(SITE_BASE, "") || "/";
     const currentPage = Math.max(1, Number(object.page) || 1);
-    const contextKey = currentQuery ? `q:${currentQuery.toLowerCase()}` : `p:${currentPath}`;
 
     const loadUrl = (targetUrl) => {
       if ($ && html.find) html.find(".kinochilar-body").remove();
@@ -444,7 +419,7 @@
 
       fetchHtml(targetUrl)
         .then((pageHtml) => {
-          items = parseList(pageHtml, contextKey, currentPage);
+          items = parseList(pageHtml);
           this.build(body);
         })
         .catch(() => {
@@ -495,7 +470,7 @@
     this.build = function (body) {
       if (!$) return;
       const grid = $('<div class="kinochilar-grid" style="display:flex;flex-wrap:wrap;gap:16px;padding:16px;padding-bottom:24px"></div>');
-      if (!items.length) grid.append('<div style="padding:20px">Yangi sahifada qo‘shimcha film topilmadi</div>');
+      if (!items.length) grid.append('<div style="padding:20px">Bu sahifada film topilmadi</div>');
 
       items.forEach((item) => {
         const initialSrc = item.img ? proxyImageUrl(item.img) : "";
@@ -528,7 +503,7 @@
       const pager = $(`
         <div style="display:flex;gap:12px;align-items:center;justify-content:center;padding:12px 16px 80px">
           ${currentPage > 1 ? `<div class="kc-prev selector" style="padding:10px 18px;border-radius:8px;background:#333;color:#fff;cursor:pointer">Oldingi (${currentPage - 1})</div>` : ""}
-          <div style="padding:10px 14px;color:#bbb;font-size:14px">${currentPage}-sahifa (${items.length} ta yangi)</div>
+          <div style="padding:10px 14px;color:#bbb;font-size:14px">${currentPage}-sahifa (${items.length} ta)</div>
           <div class="kc-next selector" style="padding:10px 18px;border-radius:8px;background:#e50914;color:#fff;font-weight:600;cursor:pointer">Keyingi (${currentPage + 1})</div>
         </div>
       `);
