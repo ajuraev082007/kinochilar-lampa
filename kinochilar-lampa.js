@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.7.7
-// @description Kinochilar.com uchun Lampa plagini (clean POST search, real maxPage, TV modal, YouTube notice)
+// @version     0.7.9
+// @description Kinochilar.com uchun Lampa plagini (episode scraper, playerjs file= extractor, multi-source)
 // ==/UserScript==
 
 (function () {
@@ -248,56 +248,128 @@
     return /^https?:\/\//i.test(cleaned) ? cleaned : null;
   }
 
-  function extractMp4FromHtml(html) {
-    const patterns = [
-      /file=([^&"'\s<>]+)/i,
-      /["']?(?:file|src|url|hls|mp4)["']?\s*[:=]\s*["'](https?:\\?\/\\?\/[^"'\s<>]+?\.(?:mp4|m3u8)[^"'\s<>]*)["']/i,
-      /data-(?:file|src|video)=["'](https?:\/\/[^"'\s<>]+?\.(?:mp4|m3u8)[^"'\s<>]*)["']/i,
-      /https?:\/\/[^\s"'<>]+?\.(?:mp4|m3u8)[^\s"'<>]*/i
+  function extractAllMediaUrls(html) {
+    const found = new Set();
+    const regexes = [
+      /[?&]file=([^&"'\s<>]+)/gi,
+      /["']?(?:file|src|url|hls|mp4)["']?\s*[:=]\s*["'](https?:\\?\/\\?\/[^"'\s<>]+?\.(?:mp4|m3u8)[^"'\s<>]*)["']/gi,
+      /data-(?:file|src|video)=["'](https?:\/\/[^"'\s<>]+?\.(?:mp4|m3u8)[^"'\s<>]*)["']/gi,
+      /https?:\/\/[^\s"'<>]+?\.(?:mp4|m3u8)[^\s"'<>]*/gi
     ];
-    for (let i = 0; i < patterns.length; i++) {
-      const m = html.match(patterns[i]);
-      const raw = i === 3 ? m && m[0] : m && m[1];
-      const url = normalizeMediaUrl(raw);
-      if (url) return url;
-    }
-    return null;
+    regexes.forEach((re, idx) => {
+      let m;
+      while ((m = re.exec(html)) !== null) {
+        const raw = idx === 3 ? m[0] : m[1];
+        const norm = normalizeMediaUrl(raw);
+        if (norm) found.add(norm);
+      }
+    });
+    return Array.from(found);
   }
 
-  function extractYouTubeEmbed(html) {
-    const m = html.match(/(?:https?:)?\/\/(?:www\.)?(?:youtube\.com\/embed\/|youtu\.be\/)([A-Za-z0-9_-]{6,})/i);
-    return m ? `https://www.youtube.com/watch?v=${m[1]}` : null;
+  function extractMp4FromHtml(html) {
+    const list = extractAllMediaUrls(html);
+    return list[0] || null;
+  }
+
+  function extractEpisodeUrls(html, pageUrl) {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const map = new Map();
+    doc.querySelectorAll('a[href*="/episode/"]').forEach((a) => {
+      const href = toAbsUrl(a.getAttribute("href"));
+      if (!href || map.has(href)) return;
+      const m = href.match(/\/episode\/(\d+)\.html/i);
+      const num = m ? Number(m[1]) : null;
+      const label = (a.textContent || "").replace(/\s+/g, " ").trim() || (num ? `${num}-qism` : "Qism");
+      map.set(href, { num: num || 999999, title: label, url: href });
+    });
+
+    if (!map.size && /\/episode\/\d+\.html/i.test(pageUrl)) {
+      map.set(pageUrl, { num: 1, title: "1-qism", url: pageUrl });
+    }
+
+    return Array.from(map.values()).sort((a, b) => a.num - b.num);
+  }
+
+  function extractYouTubeUrls(html) {
+    const found = new Set();
+    const re = /(?:https?:)?\/\/(?:www\.)?(?:youtube\.com\/embed\/|youtu\.be\/)([A-Za-z0-9_-]{6,})/gi;
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      found.add(`https://www.youtube.com/watch?v=${m[1]}`);
+    }
+    return Array.from(found);
+  }
+
+  function extractIframeUrls(html) {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const found = new Set();
+    doc.querySelectorAll("iframe").forEach((f) => {
+      const src = f.getAttribute("src") || f.getAttribute("data-src") || "";
+      const abs = toAbsUrl(src);
+      if (abs) found.add(abs);
+    });
+    return Array.from(found);
   }
 
   function hasOnlyYouTube(html) {
-    return /youtube\.com\/embed\/|youtu\.be\//i.test(html);
-  }
-
-  function hasIframePlayer(html) {
-    return /<iframe[^>]+src=/i.test(html);
+    return extractYouTubeUrls(html).length > 0 && extractAllMediaUrls(html).length === 0;
   }
 
   function extractQualities(html, pageUrl) {
     const doc = new DOMParser().parseFromString(html, "text/html");
-    const map = new Map();
+    const options = [];
+    const seen = new Set();
 
-    const directMp4 = extractMp4FromHtml(html);
-    if (directMp4) map.set("Avto / Asosiy", { title: "Avto / Asosiy", url: pageUrl, mp4: directMp4 });
+    const mediaUrls = extractAllMediaUrls(html);
+    mediaUrls.forEach((mp4, i) => {
+      const key = "mp4:" + mp4;
+      if (seen.has(key)) return;
+      seen.add(key);
+      options.push({
+        title: mediaUrls.length > 1 ? `Manba ${i + 1} (MP4)` : "Avto / Asosiy (MP4)",
+        url: pageUrl,
+        mp4
+      });
+    });
 
     doc.querySelectorAll('a[href*="/sifat/"]').forEach((a) => {
       const href = toAbsUrl(a.getAttribute("href"));
       const m = href.match(/\/sifat\/([a-z0-9]+)\.html/i);
       const label = m ? m[1].toUpperCase() + "p" : (a.textContent || "").trim() || "Sifat";
-      if (!map.has(label)) map.set(label, { title: label, url: href, mp4: null });
+      const key = "qual:" + href;
+      if (seen.has(key)) return;
+      seen.add(key);
+      options.push({ title: label, url: href, mp4: null });
     });
 
-    if (!map.size && hasOnlyYouTube(html)) {
-      const ytUrl = extractYouTubeEmbed(html);
-      map.set("YouTube", { title: "Faqat YouTube (pleerda ochilmaydi)", url: pageUrl, youtubeOnly: true, ytUrl });
-    } else if (!map.size && hasIframePlayer(html)) {
-      map.set("Iframe", { title: "Tashqi pleer (MP4 topilmadi)", url: pageUrl, iframeOnly: true });
-    }
-    return Array.from(map.values());
+    const iframes = extractIframeUrls(html);
+    iframes.forEach((iframeUrl, i) => {
+      if (/youtube\.com\/embed\/|youtu\.be\//i.test(iframeUrl)) return;
+      const key = "if:" + iframeUrl;
+      if (seen.has(key)) return;
+      seen.add(key);
+      options.push({
+        title: iframes.length > 1 ? `Pleer ${i + 1} (iframe)` : "Pleer (iframe)",
+        url: iframeUrl,
+        iframeOnly: true
+      });
+    });
+
+    const ytUrls = extractYouTubeUrls(html);
+    ytUrls.forEach((ytUrl, i) => {
+      const key = "yt:" + ytUrl;
+      if (seen.has(key)) return;
+      seen.add(key);
+      options.push({
+        title: ytUrls.length > 1 ? `YouTube ${i + 1} (tashqi)` : "YouTube embed (tashqi)",
+        url: pageUrl,
+        youtubeOnly: true,
+        ytUrl
+      });
+    });
+
+    return options;
   }
 
   function isServiceUrl(href, title) {
@@ -310,6 +382,10 @@
 
   function isNewsUrl(href) {
     return /\/kino-yangiliklari\//i.test(href);
+  }
+
+  function isSerialUrl(href, title) {
+    return /\/tarjima-seriallar\/|serial|qismlar|qsimlar|mavsum/i.test(href + " " + title);
   }
 
   function parseList(html, options = {}) {
@@ -338,7 +414,13 @@
       const poster = extractImgFromElement(cardRoot, a);
       pageSeen.add(href);
 
-      const item = { title: cleanTitle, url: href, img: poster, isNews: isNewsUrl(href) };
+      const item = {
+        title: cleanTitle,
+        url: href,
+        img: poster,
+        isNews: isNewsUrl(href),
+        isSerial: isSerialUrl(href, cleanTitle)
+      };
       if (item.isNews) {
         if (isSearch) fallbackNews.push(item);
       } else {
@@ -360,36 +442,124 @@
     }
   }
 
+  function openExternalLink(url, label) {
+    if (!url) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).catch(() => {});
+      }
+    } catch (_) {}
+    try {
+      window.open(url, "_blank", "noopener,noreferrer");
+    } catch (_) {}
+    notify(`${label || "Havola"}: ${url}`);
+  }
+
+  async function openEpisodeUrl(episodeUrl, seriesTitle) {
+    const epHtml = await fetchHtml(episodeUrl);
+    const directList = extractAllMediaUrls(epHtml);
+    if (directList.length) {
+      playMp4(directList[0], `${seriesTitle}`);
+      return;
+    }
+
+    const iframes = extractIframeUrls(epHtml).filter((u) => !/youtube\.com\/embed\/|youtu\.be\//i.test(u));
+    for (const ifUrl of iframes) {
+      const fromQuery = extractMp4FromHtml(ifUrl);
+      if (fromQuery) {
+        playMp4(fromQuery, `${seriesTitle}`);
+        return;
+      }
+      const ifHtml = await fetchHtml(ifUrl).catch(() => "");
+      const nestedMp4 = ifHtml ? extractMp4FromHtml(ifHtml) : null;
+      if (nestedMp4) {
+        playMp4(nestedMp4, `${seriesTitle}`);
+        return;
+      }
+    }
+
+    const yt = extractYouTubeUrls(epHtml)[0];
+    if (yt) {
+      openExternalLink(yt, "YouTube (tashqi)");
+      return;
+    }
+    openExternalLink(episodeUrl, "Epizod sahifasi");
+  }
+
   async function openMovie(item) {
     try {
       const html = await fetchHtml(item.url);
+      const episodes = extractEpisodeUrls(html, item.url);
+
+      if (episodes.length > 1 && window.Lampa && Lampa.Select) {
+        Lampa.Select.show({
+          title: `${item.title} — qismni tanlang`,
+          items: episodes.map((ep) => ({ title: ep.title, ep })),
+          onSelect: async (sel) => {
+            try {
+              await openEpisodeUrl(sel.ep.url, `${item.title} — ${sel.ep.title}`);
+            } catch (_) {
+              notify("Qismni ochishda xato");
+            }
+          },
+          onBack: () => { try { Lampa.Controller.toggle("content"); } catch (_) {} }
+        });
+        return;
+      }
+
+      if (episodes.length === 1 && episodes[0].url !== item.url) {
+        await openEpisodeUrl(episodes[0].url, `${item.title} — ${episodes[0].title}`);
+        return;
+      }
+
       const qualities = extractQualities(html, item.url);
       if (!qualities.length) {
-        notify("Video havolasi topilmadi");
+        openExternalLink(item.url, "Sayt sahifasi (pleer topilmadi)");
         return;
       }
 
       const pickAndPlay = async (q) => {
         if (q.youtubeOnly) {
-          notify(q.ytUrl ? `Faqat YouTube embed (MP4 yo‘q): ${q.ytUrl}` : "Faqat YouTube embed (MP4 yo‘q)");
+          openExternalLink(q.ytUrl || item.url, "YouTube (Lampa ichida ochilmaydi)");
           return;
         }
         if (q.iframeOnly) {
-          notify("Tashqi iframe pleer (to‘g‘ridan-to‘g‘ri MP4 yo‘q)");
+          const fromQuery = extractMp4FromHtml(q.url || "");
+          if (fromQuery) {
+            playMp4(fromQuery, `${item.title} (${q.title})`);
+            return;
+          }
+          const subHtml = q.url && q.url !== item.url ? await fetchHtml(q.url).catch(() => "") : "";
+          const nestedMp4 = subHtml ? extractMp4FromHtml(subHtml) : null;
+          if (nestedMp4) {
+            playMp4(nestedMp4, `${item.title} (${q.title})`);
+            return;
+          }
+          openExternalLink(q.url || item.url, "Tashqi pleer (MP4 yo‘q)");
           return;
         }
         let mp4 = q.mp4;
         if (!mp4 && q.url) {
           const subHtml = await fetchHtml(q.url);
-          mp4 = extractMp4FromHtml(subHtml);
+          const nestedList = extractAllMediaUrls(subHtml);
+          if (nestedList.length > 1 && window.Lampa && Lampa.Select) {
+            Lampa.Select.show({
+              title: "Qism / manbani tanlang",
+              items: nestedList.map((u, idx) => ({ title: `Qism ${idx + 1}`, url: u })),
+              onSelect: (sel) => playMp4(sel.url, `${item.title} — ${sel.title}`),
+              onBack: () => { try { Lampa.Controller.toggle("content"); } catch (_) {} }
+            });
+            return;
+          }
+          mp4 = nestedList[0] || null;
           if (!mp4 && hasOnlyYouTube(subHtml)) {
-            const ytUrl = extractYouTubeEmbed(subHtml);
-            notify(ytUrl ? `Faqat YouTube embed (MP4 yo‘q): ${ytUrl}` : "Faqat YouTube embed (MP4 yo‘q)");
+            const yt = extractYouTubeUrls(subHtml)[0] || item.url;
+            openExternalLink(yt, "YouTube (Lampa ichida ochilmaydi)");
             return;
           }
         }
         if (!mp4) {
-          notify("MP4 ajratilmadi");
+          openExternalLink(item.url, "MP4 ajratilmadi");
           return;
         }
         playMp4(mp4, `${item.title} (${q.title})`);
@@ -398,13 +568,13 @@
       if (qualities.length === 1 || !window.Lampa || !Lampa.Select) return pickAndPlay(qualities[0]);
 
       Lampa.Select.show({
-        title: "Sifatni tanlang",
+        title: item.isSerial ? "Serial manbasi / qismini tanlang" : "Sifatni tanlang",
         items: qualities.map((q) => ({ title: q.title, quality: q })),
         onSelect: (selected) => pickAndPlay(selected.quality),
         onBack: () => { try { Lampa.Controller.toggle("content"); } catch (_) {} }
       });
     } catch (_) {
-      notify("Kino ochishda xato");
+      notify("Kino/serial ochishda xato");
     }
   }
 
@@ -488,10 +658,11 @@
       sugBox.empty();
       if (!list || !list.length) return;
       list.forEach((it) => {
+        const tag = it.isNews ? "Yangilik" : (it.isSerial ? "Serial" : "Film");
         const row = $(`
           <div class="kc-sug selector" style="padding:8px 12px;border-radius:6px;background:#232323;cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-size:13px">
             <span>${it.title}</span>
-            <span style="opacity:0.6;font-size:11px">${it.isNews ? "Yangilik" : "Film"}</span>
+            <span style="opacity:0.6;font-size:11px">${tag}</span>
           </div>
         `);
         row.on("click hover:enter", () => {
@@ -628,7 +799,9 @@
 
       items.forEach((item) => {
         const initialSrc = item.img ? proxyImageUrl(item.img) : "";
-        const badge = item.isNews ? `<div style="font-size:10px;color:#f5a623;margin-top:4px">Yangilik</div>` : "";
+        const badge = item.isNews
+          ? `<div style="font-size:10px;color:#f5a623;margin-top:4px">Yangilik</div>`
+          : (item.isSerial ? `<div style="font-size:10px;color:#4ea8de;margin-top:4px">Serial</div>` : "");
         const card = $(`
           <div class="selector" style="width:180px;cursor:pointer;flex-shrink:0">
             <div style="width:180px;height:260px;border-radius:8px;background:linear-gradient(160deg,#262626,#141414);border:1px solid rgba(255,255,255,0.08);overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#bbb;font-size:12px;text-align:center;padding:8px;box-sizing:border-box">
@@ -753,6 +926,8 @@
     fetchSearchHtml,
     fetchLiveSuggestions,
     extractMp4FromHtml,
+    extractAllMediaUrls,
+    extractEpisodeUrls,
     extractQualities,
     parseList,
     open: (q, p, pg) => openKinochilarActivity(q, p, pg)
