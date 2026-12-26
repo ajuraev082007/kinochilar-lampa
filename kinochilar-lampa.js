@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.7.5
-// @description Kinochilar.com uchun Lampa plagini (POST search, strict non-movie filter, fallback results)
+// @version     0.7.7
+// @description Kinochilar.com uchun Lampa plagini (clean POST search, real maxPage, TV modal, YouTube notice)
 // ==/UserScript==
 
 (function () {
@@ -227,6 +227,17 @@
     }
   }
 
+  async function fetchLiveSuggestions(query) {
+    const q = String(query || "").trim();
+    if (q.length < 2) return [];
+    try {
+      const html = await fetchSearchHtml(q, 1);
+      return parseList(html, { isSearch: true }).slice(0, 8);
+    } catch (_) {
+      return [];
+    }
+  }
+
   function normalizeMediaUrl(raw) {
     if (!raw) return null;
     const cleaned = raw.replace(/\\\//g, "/").replace(/&amp;/g, "&").trim();
@@ -419,18 +430,33 @@
     if (!$) return;
     $("#kinochilar-search-modal").remove();
 
-    const presets = ["ishq", "qutqaruv", "vampir", "muhabbat", "qiroli", "hayot"];
+    const presets = ["qora", "ishq", "qutqaruv", "vampir", "muhabbat", "qiroli"];
+    const rows = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+
     const modal = $(`
-      <div id="kinochilar-search-modal" style="position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.84);display:flex;align-items:center;justify-content:center;padding:16px">
-        <div style="width:100%;max-width:520px;background:#181818;border:1px solid rgba(255,255,255,0.2);border-radius:12px;padding:18px;color:#fff">
-          <div style="font-size:18px;font-weight:700;margin-bottom:10px">Kino qidirish</div>
-          <input id="kinochilar-modal-input" type="text" value="${String(initialQuery || "").replace(/"/g, "&quot;")}" placeholder="Kino nomini kiriting..."
-            style="width:100%;box-sizing:border-box;padding:12px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.28);background:#101010;color:#fff;font-size:16px;outline:none">
-          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:12px">
+      <div id="kinochilar-search-modal" style="position:fixed;inset:0;z-index:999999;background:rgba(0,0,0,0.88);display:flex;align-items:center;justify-content:center;padding:16px">
+        <div style="width:100%;max-width:660px;max-height:92vh;overflow-y:auto;background:#181818;border:1px solid rgba(255,255,255,0.2);border-radius:12px;padding:18px;color:#fff">
+          <div style="font-size:18px;font-weight:700;margin-bottom:10px">Kino qidirish (klaviatura + takliflar)</div>
+          <input id="kinochilar-modal-input" type="text" autocomplete="off" spellcheck="false"
+            value="${String(initialQuery || "").replace(/"/g, "&quot;")}" placeholder="Masalan: qora..."
+            style="width:100%;box-sizing:border-box;padding:12px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.35);background:#101010;color:#fff;font-size:16px;outline:none">
+          <div id="kc-suggestions" style="display:flex;flex-direction:column;gap:4px;margin-top:8px;max-height:190px;overflow-y:auto"></div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px">
             ${presets.map((p) => `<div class="kc-preset selector" data-q="${p}" style="padding:6px 12px;border-radius:999px;background:#2b2b2b;font-size:13px;cursor:pointer">${p}</div>`).join("")}
           </div>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:10px">
+            ${rows.map((r) => `
+              <div style="display:flex;gap:5px;justify-content:center">
+                ${r.split("").map((k) => `<div class="kc-key selector" data-k="${k}" style="width:38px;height:38px;display:flex;align-items:center;justify-content:center;border-radius:6px;background:#242424;font-size:14px;cursor:pointer">${k}</div>`).join("")}
+              </div>
+            `).join("")}
+            <div style="display:flex;gap:6px;justify-content:center">
+              <div class="kc-space selector" style="padding:0 18px;height:38px;display:flex;align-items:center;border-radius:6px;background:#242424;font-size:13px;cursor:pointer">Bo‘sh joy</div>
+              <div class="kc-back selector" style="padding:0 14px;height:38px;display:flex;align-items:center;border-radius:6px;background:#3a2222;font-size:14px;cursor:pointer">⌫</div>
+              <div class="kc-clear selector" style="padding:0 14px;height:38px;display:flex;align-items:center;border-radius:6px;background:#333;font-size:13px;cursor:pointer">Tozalash</div>
+            </div>
+          </div>
           <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px">
-            <div class="kc-clear selector" style="padding:10px 14px;border-radius:8px;background:#333;cursor:pointer">Tozalash</div>
             <div class="kc-cancel selector" style="padding:10px 16px;border-radius:8px;background:#333;cursor:pointer">Yopish</div>
             <div class="kc-ok selector" style="padding:10px 22px;border-radius:8px;background:#e50914;font-weight:600;cursor:pointer">Qidirish</div>
           </div>
@@ -439,30 +465,92 @@
     `);
 
     const inputEl = modal.find("#kinochilar-modal-input");
-    const closeModal = () => {
-      modal.remove();
+    const sugBox = modal.find("#kc-suggestions");
+    let debounceTimer = null;
+
+    const restoreController = () => {
       try { Lampa.Controller.toggle("content"); } catch (_) {}
+    };
+    const closeModal = () => {
+      clearTimeout(debounceTimer);
+      modal.remove();
+      restoreController();
     };
     const submitValue = (val) => {
       const q = String(val || "").trim();
+      clearTimeout(debounceTimer);
       modal.remove();
-      try { Lampa.Controller.toggle("content"); } catch (_) {}
+      restoreController();
       if (q && typeof onSubmit === "function") onSubmit(q);
     };
 
-    modal.find(".kc-clear").on("click hover:enter", () => inputEl.val(""));
+    const renderSuggestions = (list) => {
+      sugBox.empty();
+      if (!list || !list.length) return;
+      list.forEach((it) => {
+        const row = $(`
+          <div class="kc-sug selector" style="padding:8px 12px;border-radius:6px;background:#232323;cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-size:13px">
+            <span>${it.title}</span>
+            <span style="opacity:0.6;font-size:11px">${it.isNews ? "Yangilik" : "Film"}</span>
+          </div>
+        `);
+        row.on("click hover:enter", () => {
+          clearTimeout(debounceTimer);
+          modal.remove();
+          restoreController();
+          openMovie(it);
+        });
+        sugBox.append(row);
+      });
+    };
+
+    const scheduleSuggest = () => {
+      clearTimeout(debounceTimer);
+      const q = String(inputEl.val() || "").trim();
+      if (q.length < 2) { sugBox.empty(); return; }
+      debounceTimer = setTimeout(async () => {
+        const list = await fetchLiveSuggestions(q);
+        renderSuggestions(list);
+      }, 350);
+    };
+
+    modal.find(".kc-key").on("click hover:enter", function () {
+      inputEl.val((inputEl.val() || "") + $(this).attr("data-k"));
+      scheduleSuggest();
+    });
+    modal.find(".kc-space").on("click hover:enter", () => { inputEl.val((inputEl.val() || "") + " "); });
+    modal.find(".kc-back").on("click hover:enter", () => {
+      inputEl.val(String(inputEl.val() || "").slice(0, -1));
+      scheduleSuggest();
+    });
+    modal.find(".kc-clear").on("click hover:enter", () => { inputEl.val(""); sugBox.empty(); });
     modal.find(".kc-cancel").on("click hover:enter", closeModal);
     modal.find(".kc-ok").on("click hover:enter", () => submitValue(inputEl.val()));
     modal.find(".kc-preset").on("click hover:enter", function () {
       submitValue($(this).attr("data-q"));
     });
-    inputEl.on("keydown", (e) => {
-      if (e.key === "Enter" || e.keyCode === 13) submitValue(e.target.value);
-      if (e.key === "Escape" || e.keyCode === 27) closeModal();
+
+    inputEl.on("keydown keyup keypress input", (e) => {
+      e.stopPropagation();
+      if (e.type === "keydown" && (e.key === "Enter" || e.keyCode === 13)) {
+        e.preventDefault();
+        submitValue(e.target.value);
+      } else if (e.type === "keydown" && (e.key === "Escape" || e.keyCode === 27)) {
+        e.preventDefault();
+        closeModal();
+      } else if (e.type === "input") {
+        scheduleSuggest();
+      }
     });
 
     $("body").append(modal);
-    setTimeout(() => { try { inputEl.focus(); } catch (_) {} }, 50);
+    setTimeout(() => {
+      try {
+        const domInput = inputEl.get(0);
+        if (domInput) domInput.focus();
+      } catch (_) {}
+      scheduleSuggest();
+    }, 60);
   }
 
   function KinochilarComponent(object) {
@@ -663,6 +751,7 @@
   window.KinochilarPlugin = {
     fetchHtml,
     fetchSearchHtml,
+    fetchLiveSuggestions,
     extractMp4FromHtml,
     extractQualities,
     parseList,
