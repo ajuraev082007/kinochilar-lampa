@@ -1,6 +1,21 @@
+// ==UserScript==
+// @name        Kinochilar
+// @version     0.3.0
+// @description Kinochilar.com uchun Lampa plagini (720p/1080p)
+// ==/UserScript==
+
 (function () {
   const WORKER_BASE = "https://rough-band-d24e.ajuraev0820.workers.dev";
   const SITE_BASE = "https://kinochilar.com";
+  const $ = window.$ || window.jQuery;
+
+  function notify(msg) {
+    try {
+      if (window.Lampa && Lampa.Noty && typeof Lampa.Noty.show === "function") {
+        Lampa.Noty.show(msg);
+      }
+    } catch (_) {}
+  }
 
   function toAbsUrl(href) {
     if (!href) return "";
@@ -22,7 +37,7 @@
     try {
       const decoded = decodeURIComponent(match[1]);
       return decoded.startsWith("http") ? decoded : null;
-    } catch {
+    } catch (_) {
       return null;
     }
   }
@@ -88,38 +103,44 @@
   }
 
   async function openMovie(item) {
-    const html = await fetchHtml(item.url);
-    const qualities = extractQualities(html, item.url);
+    try {
+      const html = await fetchHtml(item.url);
+      const qualities = extractQualities(html, item.url);
 
-    if (!qualities.length) {
-      if (window.Lampa && Lampa.Noty) Lampa.Noty.show("Video havolasi topilmadi");
-      return;
-    }
-
-    const pickAndPlay = async (q) => {
-      const mp4 = q.mp4 || extractMp4FromHtml(await fetchHtml(q.url));
-      if (!mp4) {
-        if (window.Lampa && Lampa.Noty) Lampa.Noty.show("MP4 ajratilmadi");
+      if (!qualities.length) {
+        notify("Video havolasi topilmadi");
         return;
       }
-      playMp4(mp4, `${item.title} (${q.title})`);
-    };
 
-    if (qualities.length === 1 || !window.Lampa || !Lampa.Select) {
-      return pickAndPlay(qualities[0]);
+      const pickAndPlay = async (q) => {
+        const mp4 = q.mp4 || extractMp4FromHtml(await fetchHtml(q.url));
+        if (!mp4) {
+          notify("MP4 ajratilmadi");
+          return;
+        }
+        playMp4(mp4, `${item.title} (${q.title})`);
+      };
+
+      if (qualities.length === 1 || !window.Lampa || !Lampa.Select) {
+        return pickAndPlay(qualities[0]);
+      }
+
+      Lampa.Select.show({
+        title: "Sifatni tanlang",
+        items: qualities.map((q) => ({ title: q.title, quality: q })),
+        onSelect: (selected) => pickAndPlay(selected.quality),
+        onBack: () => {
+          try { Lampa.Controller.toggle("content"); } catch (_) {}
+        }
+      });
+    } catch (_) {
+      notify("Kino ochishda xato");
     }
-
-    Lampa.Select.show({
-      title: "Sifatni tanlang",
-      items: qualities.map((q) => ({ title: q.title, quality: q })),
-      onSelect: (selected) => pickAndPlay(selected.quality),
-      onBack: () => Lampa.Controller.toggle("content")
-    });
   }
 
   function KinochilarComponent(object) {
     const scroll = new Lampa.Scroll({ mask: true, over: true });
-    const html = $("<div></div>");
+    const html = $ ? $("<div></div>") : document.createElement("div");
     let items = [];
 
     this.create = function () {
@@ -134,7 +155,7 @@
           this.build();
         })
         .catch(() => {
-          html.append('<div style="padding:20px">Yuklashda xato</div>');
+          if ($) html.append('<div style="padding:20px">Yuklashda xato</div>');
           this.activity.loader(false);
           this.activity.toggle();
         });
@@ -143,6 +164,7 @@
     };
 
     this.build = function () {
+      if (!$) return;
       const grid = $('<div class="kinochilar-grid" style="display:flex;flex-wrap:wrap;gap:16px;padding:16px"></div>');
 
       items.forEach((item) => {
@@ -164,42 +186,96 @@
 
     this.render = () => html;
     this.start = () => {
-      Lampa.Controller.add("content", {
-        toggle: () => Lampa.Controller.collectionSet(html),
-        back: () => Lampa.Activity.backward()
-      });
-      Lampa.Controller.toggle("content");
+      try {
+        Lampa.Controller.add("content", {
+          toggle: () => Lampa.Controller.collectionSet(html),
+          back: () => Lampa.Activity.backward()
+        });
+        Lampa.Controller.toggle("content");
+      } catch (_) {}
     };
     this.pause = () => {};
     this.stop = () => {};
-    this.destroy = () => { scroll.destroy(); html.remove(); };
+    this.destroy = () => {
+      try { scroll.destroy(); } catch (_) {}
+      try { if ($ && html.remove) html.remove(); } catch (_) {}
+    };
   }
 
-  function initPlugin() {
-    if (!window.Lampa || !Lampa.Component || !Lampa.Menu) return;
-
-    Lampa.Component.add("kinochilar_view", KinochilarComponent);
-
-    Lampa.Menu.add({
+  function openKinochilarActivity() {
+    if (!window.Lampa || !Lampa.Activity) return;
+    Lampa.Activity.push({
+      url: SITE_BASE,
       title: "Kinochilar",
-      icon: '<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M4 6h16v12H4z"/></svg>',
-      onSelect: () => {
-        Lampa.Activity.push({
-          url: SITE_BASE,
-          title: "Kinochilar",
-          component: "kinochilar_view",
-          page: 1
-        });
+      component: "kinochilar_view",
+      page: 1
+    });
+  }
+
+  function addMenuFallback() {
+    if (!$ || document.getElementById("kinochilar-menu-item")) return;
+    const menuList = $(".menu .menu__list").first();
+    if (!menuList.length) return;
+
+    const item = $(`
+      <li id="kinochilar-menu-item" class="menu__item selector" data-action="kinochilar">
+        <div class="menu__ico">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M4 6h16v12H4z"/></svg>
+        </div>
+        <div class="menu__text">Kinochilar</div>
+      </li>
+    `);
+    item.on("hover:enter click", openKinochilarActivity);
+    menuList.append(item);
+  }
+
+  let initialized = false;
+  function initPlugin() {
+    if (initialized) return;
+    if (!window.Lampa || !Lampa.Component) return;
+
+    try {
+      initialized = true;
+      Lampa.Component.add("kinochilar_view", KinochilarComponent);
+
+      const menuPayload = {
+        title: "Kinochilar",
+        icon: '<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M4 6h16v12H4z"/></svg>',
+        onSelect: openKinochilarActivity
+      };
+
+      if (Lampa.Menu && typeof Lampa.Menu.add === "function") {
+        Lampa.Menu.add(menuPayload);
+      } else if (Lampa.Menu && typeof Lampa.Menu.buttons === "function") {
+        const list = Lampa.Menu.buttons();
+        if (Array.isArray(list)) list.push(menuPayload);
+        addMenuFallback();
+      } else {
+        addMenuFallback();
+      }
+    } catch (_) {
+      addMenuFallback();
+      notify("Kinochilar menyu zaxira rejimda");
+    }
+  }
+
+  initPlugin();
+  if (window.Lampa && Lampa.Listener && typeof Lampa.Listener.follow === "function") {
+    Lampa.Listener.follow("app", (e) => {
+      if (e.type === "ready") {
+        initPlugin();
+        addMenuFallback();
       }
     });
   }
 
-  if (window.appready) initPlugin();
-  else if (window.Lampa && Lampa.Listener) {
-    Lampa.Listener.follow("app", (e) => {
-      if (e.type === "ready") initPlugin();
-    });
-  }
+  setTimeout(addMenuFallback, 1500);
 
-  window.KinochilarPlugin = { fetchHtml, extractMp4FromHtml, extractQualities, parseList };
+  window.KinochilarPlugin = {
+    fetchHtml,
+    extractMp4FromHtml,
+    extractQualities,
+    parseList,
+    open: openKinochilarActivity
+  };
 })();
