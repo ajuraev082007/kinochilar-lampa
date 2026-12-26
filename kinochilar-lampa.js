@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.6.2
+// @version     0.6.3
 // @description Kinochilar.com uchun Lampa plagini (720p/1080p)
 // ==/UserScript==
 
@@ -10,7 +10,6 @@
   const IMG_BASE = "https://img.kinochilar.com";
   const $ = window.$ || window.jQuery;
 
-  // Birinchi o'rinda Worker, yiqilsa zaxira relay/proxy'larga o'tadi
   const PROXIES = [
     WORKER_BASE,
     "https://api.allorigins.win/raw?url=",
@@ -35,11 +34,17 @@
 
   function toImageUrl(src) {
     if (!src) return "";
+    src = src.trim();
     if (src.startsWith("//")) return "https:" + src;
     if (src.startsWith("http")) return src;
     if (!src.startsWith("/")) src = "/" + src;
     if (src.startsWith("/uploads/")) return IMG_BASE + src;
     return SITE_BASE + src;
+  }
+
+  function proxyImageUrl(imgUrl) {
+    if (!imgUrl) return "";
+    return `${WORKER_BASE.replace(/\/+$/, "")}/?url=${encodeURIComponent(imgUrl)}`;
   }
 
   function extractImgFromElement(container, linkEl) {
@@ -58,6 +63,7 @@
         "data-original",
         "data-lazy-src",
         "data-echo",
+        "data-bg",
         "src"
       ].forEach((attr) => {
         const v = img.getAttribute(attr);
@@ -65,6 +71,12 @@
           candidates.push(v);
         }
       });
+
+      const srcset = img.getAttribute("srcset");
+      if (srcset) {
+        const firstPart = srcset.split(",")[0].trim().split(/\s+/)[0];
+        if (firstPart) candidates.push(firstPart);
+      }
     });
 
     const bgNodes = [];
@@ -163,12 +175,8 @@
     let cleanBase = String(base || "").trim();
     const encoded = encodeURIComponent(rawUrl);
 
-    if (cleanBase.includes("?url=")) {
-      return cleanBase + encoded;
-    }
-    if (cleanBase.endsWith("=") || cleanBase.endsWith("?")) {
-      return cleanBase + encoded;
-    }
+    if (cleanBase.includes("?url=")) return cleanBase + encoded;
+    if (cleanBase.endsWith("=") || cleanBase.endsWith("?")) return cleanBase + encoded;
     cleanBase = cleanBase.replace(/\/+$/, "");
     return `${cleanBase}/?url=${encoded}`;
   }
@@ -208,20 +216,39 @@
     throw lastErr || new Error("Barcha proxy javob bermadi");
   }
 
+  function normalizeMediaUrl(raw) {
+    if (!raw) return null;
+    const cleaned = raw
+      .replace(/\\\//g, "/")
+      .replace(/&amp;/g, "&")
+      .trim();
+    try {
+      const decoded = decodeURIComponent(cleaned);
+      if (/^https?:\/\//i.test(decoded)) return decoded;
+    } catch (_) {}
+    return /^https?:\/\//i.test(cleaned) ? cleaned : null;
+  }
+
   function extractMp4FromHtml(html) {
-    const match = html.match(/file=([^&"']+)/i);
-    if (match) {
-      try {
-        const decoded = decodeURIComponent(match[1]);
-        if (decoded.startsWith("http")) return decoded;
-      } catch (_) {}
+    const patterns = [
+      /file=([^&"'\s<>]+)/i,
+      /["']?(?:file|src|url|hls|mp4)["']?\s*[:=]\s*["'](https?:\\?\/\\?\/[^"'\s<>]+?\.(?:mp4|m3u8)[^"'\s<>]*)["']/i,
+      /data-(?:file|src|video)=["'](https?:\/\/[^"'\s<>]+?\.(?:mp4|m3u8)[^"'\s<>]*)["']/i,
+      /https?:\/\/[^\s"'<>]+?\.(?:mp4|m3u8)[^\s"'<>]*/i
+    ];
+
+    for (const re of patterns) {
+      const m = html.match(re);
+      if (m && m[1]) {
+        const url = normalizeMediaUrl(m[1]);
+        if (url) return url;
+      }
+      if (m && m[0] && re === patterns[3]) {
+        const url = normalizeMediaUrl(m[0]);
+        if (url) return url;
+      }
     }
-
-    const jsonFile = html.match(/["']?file["']?\s*[:=]\s*["'](https?:\/\/[^"'\s]+\.(?:mp4|m3u8)[^"'\s]*)["']/i);
-    if (jsonFile && jsonFile[1]) return jsonFile[1];
-
-    const direct = html.match(/https?:\/\/[^\s"'<>]+?\.(?:mp4|m3u8)[^\s"'<>]*/i);
-    return direct ? direct[0] : null;
+    return null;
   }
 
   function extractQualities(html, pageUrl) {
@@ -252,6 +279,14 @@
     return Array.from(map.values());
   }
 
+  function isNonMovieUrl(href, title) {
+    if (/\/(top[-_]?100|top|kino-yangiliklari|sifat|player|user|index\.php|login|register|rules|serial|multfilmlar|kolleksiyalar|yangilari)\b/i.test(href)) {
+      return true;
+    }
+    if (/^top\s*100$/i.test(title.trim())) return true;
+    return false;
+  }
+
   function parseList(html) {
     const doc = new DOMParser().parseFromString(html, "text/html");
     const seen = new Set();
@@ -260,7 +295,6 @@
     doc.querySelectorAll('a[href*=".html"]').forEach((a) => {
       const href = toAbsUrl(a.getAttribute("href"));
       if (!href.includes("kinochilar.com/")) return;
-      if (/\/(top|kino-yangiliklari|sifat|player|user|index\.php|login|register|rules)\b/i.test(href)) return;
       if (seen.has(href)) return;
 
       const cardRoot = a.closest(".short, .movie, .film, .item, .card, article, li") || a.parentElement || a;
@@ -273,6 +307,7 @@
         "";
       const cleanTitle = title.replace(/\s+/g, " ").trim();
       if (!cleanTitle || cleanTitle.length < 2) return;
+      if (isNonMovieUrl(href, cleanTitle)) return;
 
       const poster = extractImgFromElement(cardRoot, a);
       seen.add(href);
@@ -308,6 +343,16 @@
         if (!mp4 && q.url) {
           const subHtml = await fetchHtml(q.url);
           mp4 = extractMp4FromHtml(subHtml);
+          if (!mp4) {
+            const subQualities = extractQualities(subHtml, q.url);
+            const iframeQ = subQualities.find((x) => x.title === "Player" && x.url);
+            if (iframeQ) {
+              try {
+                const embHtml = await fetchHtml(iframeQ.url);
+                mp4 = extractMp4FromHtml(embHtml);
+              } catch (_) {}
+            }
+          }
         }
         if (!mp4) {
           notify("MP4 ajratilmadi");
@@ -411,20 +456,25 @@
       }
 
       items.forEach((item) => {
+        const initialSrc = item.img || "";
         const card = $(`
           <div class="selector" style="width:180px;cursor:pointer;flex-shrink:0">
             <div style="width:180px;height:260px;border-radius:8px;background:#222;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#aaa;font-size:12px;text-align:center;padding:8px">
-              <img src="${item.img}" style="width:100%;height:100%;object-fit:cover;display:block">
+              <img src="${initialSrc}" style="width:100%;height:100%;object-fit:cover;display:block">
             </div>
             <div style="margin-top:8px;font-size:14px;line-height:1.3">${item.title}</div>
           </div>
         `);
 
         const imgNode = card.find("img");
+        let step = 0;
         imgNode.on("error", function () {
-          const cur = this.getAttribute("src") || "";
-          if (cur.includes("img.kinochilar.com")) {
+          step += 1;
+          const cur = item.img || "";
+          if (step === 1 && cur.includes("img.kinochilar.com")) {
             this.src = cur.replace("https://img.kinochilar.com", SITE_BASE);
+          } else if (step === 2 && cur) {
+            this.src = proxyImageUrl(cur);
           } else {
             this.style.display = "none";
             this.parentElement.textContent = item.title;
