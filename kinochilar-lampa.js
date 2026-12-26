@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.6.3
+// @version     0.6.4
 // @description Kinochilar.com uchun Lampa plagini (720p/1080p)
 // ==/UserScript==
 
@@ -26,6 +26,8 @@
 
   function toAbsUrl(href) {
     if (!href) return "";
+    href = href.trim();
+    if (/^data:/i.test(href)) return "";
     if (href.startsWith("//")) return "https:" + href;
     if (href.startsWith("http")) return href;
     if (!href.startsWith("/")) href = "/" + href;
@@ -35,6 +37,7 @@
   function toImageUrl(src) {
     if (!src) return "";
     src = src.trim();
+    if (/^data:/i.test(src)) return "";
     if (src.startsWith("//")) return "https:" + src;
     if (src.startsWith("http")) return src;
     if (!src.startsWith("/")) src = "/" + src;
@@ -43,8 +46,19 @@
   }
 
   function proxyImageUrl(imgUrl) {
-    if (!imgUrl) return "";
+    if (!imgUrl || /^data:/i.test(imgUrl)) return "";
     return `${WORKER_BASE.replace(/\/+$/, "")}/?url=${encodeURIComponent(imgUrl)}`;
+  }
+
+  function isPlaceholderImg(v) {
+    if (!v) return true;
+    const s = v.trim();
+    return (
+      /^data:image/i.test(s) ||
+      s.includes("blank") ||
+      s.includes("spacer") ||
+      s.includes("kcmx.gif")
+    );
   }
 
   function extractImgFromElement(container, linkEl) {
@@ -67,7 +81,7 @@
         "src"
       ].forEach((attr) => {
         const v = img.getAttribute(attr);
-        if (v && !v.includes("blank") && !v.includes("spacer") && !v.includes("kcmx.gif")) {
+        if (v && !isPlaceholderImg(v)) {
           candidates.push(v);
         }
       });
@@ -75,7 +89,7 @@
       const srcset = img.getAttribute("srcset");
       if (srcset) {
         const firstPart = srcset.split(",")[0].trim().split(/\s+/)[0];
-        if (firstPart) candidates.push(firstPart);
+        if (firstPart && !isPlaceholderImg(firstPart)) candidates.push(firstPart);
       }
     });
 
@@ -86,11 +100,10 @@
     bgNodes.forEach((el) => {
       const st = el.getAttribute("style") || "";
       const m = st.match(/url\(["']?([^"')]+)["']?\)/i);
-      if (m && m[1]) candidates.push(m[1]);
+      if (m && m[1] && !isPlaceholderImg(m[1])) candidates.push(m[1]);
     });
 
-    const first = candidates.find((u) => !u.startsWith("data:image/gif")) || candidates[0] || "";
-    return toImageUrl(first);
+    return toImageUrl(candidates[0] || "");
   }
 
   function fetchGet(url, timeoutMs = 7000) {
@@ -237,18 +250,25 @@
       /https?:\/\/[^\s"'<>]+?\.(?:mp4|m3u8)[^\s"'<>]*/i
     ];
 
-    for (const re of patterns) {
+    for (let i = 0; i < patterns.length; i++) {
+      const re = patterns[i];
       const m = html.match(re);
       if (m && m[1]) {
         const url = normalizeMediaUrl(m[1]);
         if (url) return url;
       }
-      if (m && m[0] && re === patterns[3]) {
+      if (i === 3 && m && m[0]) {
         const url = normalizeMediaUrl(m[0]);
         if (url) return url;
       }
     }
     return null;
+  }
+
+  function extractYouTubeUrl(html) {
+    const m = html.match(/https?:\/\/(?:www\.)?(?:youtube\.com\/embed\/|youtu\.be\/)([A-Za-z0-9_-]{6,})/i);
+    if (!m) return null;
+    return `https://www.youtube.com/watch?v=${m[1]}`;
   }
 
   function extractQualities(html, pageUrl) {
@@ -271,7 +291,13 @@
 
     doc.querySelectorAll("iframe[src], iframe[data-src]").forEach((f) => {
       const src = toAbsUrl(f.getAttribute("src") || f.getAttribute("data-src") || "");
-      if (src && !map.has("Player")) {
+      if (!src) return;
+      if (/youtube\.com\/embed\/|youtu\.be\//i.test(src)) {
+        const yt = extractYouTubeUrl(src) || src;
+        if (!map.has("YouTube")) {
+          map.set("YouTube", { title: "YouTube (tashqi)", url: yt, youtube: yt });
+        }
+      } else if (!map.has("Player")) {
         map.set("Player", { title: "Player", url: src, mp4: null });
       }
     });
@@ -280,6 +306,7 @@
   }
 
   function isNonMovieUrl(href, title) {
+    if (/\/top(?:[-_]?100)?\.html$/i.test(href)) return true;
     if (/\/(top[-_]?100|top|kino-yangiliklari|sifat|player|user|index\.php|login|register|rules|serial|multfilmlar|kolleksiyalar|yangilari)\b/i.test(href)) {
       return true;
     }
@@ -339,18 +366,21 @@
       }
 
       const pickAndPlay = async (q) => {
+        if (q.youtube) {
+          notify("YouTube havolasi yangi oynada ochilmoqda");
+          window.open(q.youtube, "_blank");
+          return;
+        }
         let mp4 = q.mp4;
         if (!mp4 && q.url) {
           const subHtml = await fetchHtml(q.url);
           mp4 = extractMp4FromHtml(subHtml);
           if (!mp4) {
-            const subQualities = extractQualities(subHtml, q.url);
-            const iframeQ = subQualities.find((x) => x.title === "Player" && x.url);
-            if (iframeQ) {
-              try {
-                const embHtml = await fetchHtml(iframeQ.url);
-                mp4 = extractMp4FromHtml(embHtml);
-              } catch (_) {}
+            const yt = extractYouTubeUrl(subHtml);
+            if (yt) {
+              notify("YouTube havolasi yangi oynada ochilmoqda");
+              window.open(yt, "_blank");
+              return;
             }
           }
         }
@@ -456,11 +486,11 @@
       }
 
       items.forEach((item) => {
-        const initialSrc = item.img || "";
+        const initialSrc = item.img ? proxyImageUrl(item.img) : "";
         const card = $(`
           <div class="selector" style="width:180px;cursor:pointer;flex-shrink:0">
             <div style="width:180px;height:260px;border-radius:8px;background:#222;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#aaa;font-size:12px;text-align:center;padding:8px">
-              <img src="${initialSrc}" style="width:100%;height:100%;object-fit:cover;display:block">
+              ${initialSrc ? `<img src="${initialSrc}" style="width:100%;height:100%;object-fit:cover;display:block">` : item.title}
             </div>
             <div style="margin-top:8px;font-size:14px;line-height:1.3">${item.title}</div>
           </div>
@@ -471,10 +501,10 @@
         imgNode.on("error", function () {
           step += 1;
           const cur = item.img || "";
-          if (step === 1 && cur.includes("img.kinochilar.com")) {
+          if (step === 1 && cur) {
+            this.src = cur;
+          } else if (step === 2 && cur.includes("img.kinochilar.com")) {
             this.src = cur.replace("https://img.kinochilar.com", SITE_BASE);
-          } else if (step === 2 && cur) {
-            this.src = proxyImageUrl(cur);
           } else {
             this.style.display = "none";
             this.parentElement.textContent = item.title;
