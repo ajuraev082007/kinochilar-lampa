@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.6.9
-// @description Kinochilar.com uchun Lampa plagini (bo'limlar + TV-friendly qidiruv)
+// @version     0.7.0
+// @description Kinochilar.com uchun Lampa plagini (pagination + full list + TV-friendly search)
 // ==/UserScript==
 
 (function () {
@@ -15,6 +15,7 @@
     { label: "Kinolar", path: "/tarjima-kinolar/" },
     { label: "Seriallar", path: "/tarjima-seriallar/" },
     { label: "Multfilmlar", path: "/tarjima-multfilm/" },
+    { label: "Yangilari", path: "/lastnews/" },
     { label: "Kolleksiyalar", path: "/kolleksiya/" }
   ];
 
@@ -40,6 +41,21 @@
     if (href.startsWith("http")) return href;
     if (!href.startsWith("/")) href = "/" + href;
     return SITE_BASE + href;
+  }
+
+  function buildPageUrl(baseUrl, page) {
+    const p = Math.max(1, Number(page) || 1);
+    const clean = toAbsUrl(baseUrl || "/");
+    if (p === 1) return clean;
+
+    if (clean.includes("do=search")) {
+      const u = new URL(clean);
+      u.searchParams.set("search_start", String(p));
+      return u.toString();
+    }
+
+    const normalized = clean.endsWith("/") ? clean : clean + "/";
+    return `${normalized}page/${p}/`;
   }
 
   function toImageUrl(src) {
@@ -250,7 +266,7 @@
       items.push({ title: cleanTitle, url: href, img: poster });
     });
 
-    return items.slice(0, 80);
+    return items;
   }
 
   function playMp4(mp4Url, title) {
@@ -308,20 +324,20 @@
     }
   }
 
-  function openKinochilarActivity(query, path) {
+  function openKinochilarActivity(query, path, page = 1) {
     if (!window.Lampa || !Lampa.Activity) return;
     const cat = CATEGORIES.find((c) => c.path === path);
     const title = query
-      ? `Kinochilar: ${query}`
+      ? `Kinochilar: ${query} (${page}-sahifa)`
       : cat && cat.path !== "/"
-        ? `Kinochilar — ${cat.label}`
-        : "Kinochilar";
+        ? `Kinochilar — ${cat.label} (${page}-sahifa)`
+        : `Kinochilar (${page}-sahifa)`;
     Lampa.Activity.push({
       url: toAbsUrl(path || "/"),
       title,
       component: "kinochilar_view",
       search: query || "",
-      page: 1
+      page: Number(page) || 1
     });
   }
 
@@ -381,6 +397,8 @@
     let items = [];
     const currentQuery = (object.search || "").trim();
     const currentUrl = toAbsUrl(object.url || "/");
+    const currentPath = currentUrl.replace(SITE_BASE, "") || "/";
+    const currentPage = Math.max(1, Number(object.page) || 1);
 
     const loadUrl = (targetUrl) => {
       if ($ && html.find) html.find(".kinochilar-body").remove();
@@ -411,7 +429,7 @@
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:8px">
               ${CATEGORIES.map((c) => {
-                const active = !currentQuery && currentUrl.endsWith(c.path);
+                const active = !currentQuery && currentPath === c.path;
                 return `<div class="kc-cat-btn selector" data-path="${c.path}" style="padding:6px 12px;border-radius:999px;background:${active ? "#e50914" : "#262626"};color:#fff;font-size:13px;cursor:pointer">${c.label}</div>`;
               }).join("")}
             </div>
@@ -419,27 +437,27 @@
         `);
 
         bar.find(".kinochilar-search-btn").on("hover:enter click", () => {
-          openCustomSearchModal(currentQuery, (q) => openKinochilarActivity(q, "/"));
+          openCustomSearchModal(currentQuery, (q) => openKinochilarActivity(q, "/", 1));
         });
         bar.find(".kinochilar-reset-btn").on("hover:enter click", () => {
-          openKinochilarActivity("", "/");
+          openKinochilarActivity("", "/", 1);
         });
         bar.find(".kc-cat-btn").on("hover:enter click", function () {
-          openKinochilarActivity("", $(this).attr("data-path") || "/");
+          openKinochilarActivity("", $(this).attr("data-path") || "/", 1);
         });
         html.append(bar);
       }
 
-      const targetUrl = currentQuery
+      const baseTarget = currentQuery
         ? `${SITE_BASE}/?do=search&subaction=search&story=${encodeURIComponent(currentQuery)}`
         : currentUrl || SITE_BASE;
-      loadUrl(targetUrl);
+      loadUrl(buildPageUrl(baseTarget, currentPage));
       return this.render();
     };
 
     this.build = function (body) {
       if (!$) return;
-      const grid = $('<div class="kinochilar-grid" style="display:flex;flex-wrap:wrap;gap:16px;padding:16px;padding-bottom:80px"></div>');
+      const grid = $('<div class="kinochilar-grid" style="display:flex;flex-wrap:wrap;gap:16px;padding:16px;padding-bottom:24px"></div>');
       if (!items.length) grid.append('<div style="padding:20px">Hech narsa topilmadi</div>');
 
       items.forEach((item) => {
@@ -467,12 +485,29 @@
         grid.append(card);
       });
 
+      const pager = $(`
+        <div style="display:flex;gap:12px;align-items:center;justify-content:center;padding:12px 16px 80px">
+          ${currentPage > 1 ? `<div class="kc-prev selector" style="padding:10px 18px;border-radius:8px;background:#333;color:#fff;cursor:pointer">Oldingi (${currentPage - 1})</div>` : ""}
+          <div style="padding:10px 14px;color:#bbb;font-size:14px">${currentPage}-sahifa (${items.length} ta)</div>
+          <div class="kc-next selector" style="padding:10px 18px;border-radius:8px;background:#e50914;color:#fff;font-weight:600;cursor:pointer">Keyingi (${currentPage + 1})</div>
+        </div>
+      `);
+
+      pager.find(".kc-prev").on("hover:enter click", () => {
+        openKinochilarActivity(currentQuery, currentPath, currentPage - 1);
+      });
+      pager.find(".kc-next").on("hover:enter click", () => {
+        openKinochilarActivity(currentQuery, currentPath, currentPage + 1);
+      });
+
+      const container = $('<div></div>').append(grid).append(pager);
+
       try {
-        scroll.append(grid);
+        scroll.append(container);
         body.append(scroll.render());
         if (typeof scroll.update === "function") scroll.update();
       } catch (_) {
-        body.append(grid);
+        body.append(container);
       }
 
       this.activity.loader(false);
@@ -508,7 +543,7 @@
         <div class="menu__text">Kinochilar</div>
       </li>
     `);
-    item.on("hover:enter click", () => openKinochilarActivity("", "/"));
+    item.on("hover:enter click", () => openKinochilarActivity("", "/", 1));
     menuList.append(item);
   }
 
@@ -521,7 +556,7 @@
       const menuPayload = {
         title: "Kinochilar",
         icon: '<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M4 6h16v12H4z"/></svg>',
-        onSelect: () => openKinochilarActivity("", "/")
+        onSelect: () => openKinochilarActivity("", "/", 1)
       };
       if (Lampa.Menu && typeof Lampa.Menu.add === "function") Lampa.Menu.add(menuPayload);
       else if (Lampa.Menu && typeof Lampa.Menu.buttons === "function") {
@@ -541,5 +576,5 @@
   }
   setTimeout(addMenuFallback, 1500);
 
-  window.KinochilarPlugin = { fetchHtml, extractMp4FromHtml, extractQualities, parseList, open: openKinochilarActivity };
+  window.KinochilarPlugin = { fetchHtml, extractMp4FromHtml, extractQualities, parseList, open: (q, p, pg) => openKinochilarActivity(q, p, pg) };
 })();
