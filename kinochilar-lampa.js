@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.4.0
+// @version     0.5.0
 // @description Kinochilar.com uchun Lampa plagini (720p/1080p)
 // ==/UserScript==
 
@@ -35,6 +35,45 @@
     return SITE_BASE + src;
   }
 
+  function extractImgFromElement(container, linkEl) {
+    const candidates = [];
+    const imgs = [];
+    if (container && container.querySelectorAll) {
+      imgs.push(...container.querySelectorAll("img"));
+    }
+    if (linkEl && linkEl.querySelectorAll) {
+      imgs.push(...linkEl.querySelectorAll("img"));
+    }
+
+    imgs.forEach((img) => {
+      [
+        "data-src",
+        "data-original",
+        "data-lazy-src",
+        "data-echo",
+        "src"
+      ].forEach((attr) => {
+        const v = img.getAttribute(attr);
+        if (v && !v.includes("blank") && !v.includes("spacer") && !v.includes("kcmx.gif")) {
+          candidates.push(v);
+        }
+      });
+    });
+
+    const bgNodes = [];
+    if (container && container.querySelectorAll) {
+      bgNodes.push(...container.querySelectorAll("[style*='background']"));
+    }
+    bgNodes.forEach((el) => {
+      const st = el.getAttribute("style") || "";
+      const m = st.match(/url\(["']?([^"')]+)["']?\)/i);
+      if (m && m[1]) candidates.push(m[1]);
+    });
+
+    const first = candidates.find((u) => !u.startsWith("data:image/gif")) || candidates[0] || "";
+    return toImageUrl(first);
+  }
+
   async function fetchHtml(urlOrPath) {
     const fullUrl = toAbsUrl(urlOrPath);
     const res = await fetch(`${WORKER_BASE}?url=${encodeURIComponent(fullUrl)}`);
@@ -50,6 +89,10 @@
         if (decoded.startsWith("http")) return decoded;
       } catch (_) {}
     }
+
+    const jsonFile = html.match(/["']?file["']?\s*[:=]\s*["'](https?:\/\/[^"'\s]+\.(?:mp4|m3u8)[^"'\s]*)["']/i);
+    if (jsonFile && jsonFile[1]) return jsonFile[1];
+
     const direct = html.match(/https?:\/\/[^\s"'<>]+?\.(?:mp4|m3u8)[^\s"'<>]*/i);
     return direct ? direct[0] : null;
   }
@@ -72,8 +115,8 @@
       }
     });
 
-    doc.querySelectorAll('iframe[src]').forEach((f) => {
-      const src = toAbsUrl(f.getAttribute("src"));
+    doc.querySelectorAll("iframe[src], iframe[data-src]").forEach((f) => {
+      const src = toAbsUrl(f.getAttribute("src") || f.getAttribute("data-src") || "");
       if (src && !map.has("Player")) {
         map.set("Player", { title: "Player", url: src, mp4: null });
       }
@@ -90,26 +133,26 @@
     doc.querySelectorAll('a[href*=".html"]').forEach((a) => {
       const href = toAbsUrl(a.getAttribute("href"));
       if (!href.includes("kinochilar.com/")) return;
-      if (/\/(top|kino-yangiliklari|sifat|player|user|index\.php)\.html$/i.test(href)) return;
-      if (/\/(kino-yangiliklari|sifat|player|user|index\.php)\b/i.test(href)) return;
+      if (/\/(top|kino-yangiliklari|sifat|player|user|index\.php|login|register|rules)\b/i.test(href)) return;
       if (seen.has(href)) return;
 
-      const img = a.querySelector("img");
+      const cardRoot = a.closest(".short, .movie, .film, .item, .card, article, li") || a.parentElement || a;
+      const imgEl = cardRoot.querySelector("img") || a.querySelector("img");
       const title =
-        (img && (img.getAttribute("alt") || img.getAttribute("title"))) ||
+        (imgEl && (imgEl.getAttribute("alt") || imgEl.getAttribute("title"))) ||
         a.getAttribute("title") ||
+        cardRoot.getAttribute("title") ||
         a.textContent ||
         "";
       const cleanTitle = title.replace(/\s+/g, " ").trim();
       if (!cleanTitle || cleanTitle.length < 2) return;
 
-      const rawImg = img ? (img.getAttribute("data-src") || img.getAttribute("src") || "") : "";
-      const poster = toImageUrl(rawImg);
+      const poster = extractImgFromElement(cardRoot, a);
       seen.add(href);
       items.push({ title: cleanTitle, url: href, img: poster });
     });
 
-    return items.slice(0, 40);
+    return items.slice(0, 60);
   }
 
   function playMp4(mp4Url, title) {
@@ -165,46 +208,114 @@
 
   function KinochilarComponent(object) {
     const scroll = new Lampa.Scroll({ mask: true, over: true });
-    const html = $ ? $("<div></div>") : document.createElement("div");
+    const html = $ ? $('<div class="kinochilar-wrap" style="height:100%;overflow:hidden;display:flex;flex-direction:column"></div>') : document.createElement("div");
     let items = [];
+    let currentQuery = (object.search || "").trim();
 
-    this.create = function () {
-      const query = (object.search || "").trim();
-      const targetUrl = query
-        ? `${SITE_BASE}/?do=search&subaction=search&story=${encodeURIComponent(query)}`
-        : object.url || SITE_BASE;
+    const loadUrl = (targetUrl) => {
+      if ($ && html.find) {
+        html.find(".kinochilar-body").remove();
+      }
+      const body = $('<div class="kinochilar-body" style="flex:1;min-height:0;overflow-y:auto"></div>');
+      html.append(body);
 
       fetchHtml(targetUrl)
         .then((pageHtml) => {
           items = parseList(pageHtml);
-          this.build();
+          this.build(body);
         })
         .catch(() => {
-          if ($) html.append('<div style="padding:20px">Yuklashda xato</div>');
+          body.append('<div style="padding:20px">Yuklashda xato</div>');
           this.activity.loader(false);
           this.activity.toggle();
         });
+    };
+
+    const runSearch = (query) => {
+      currentQuery = (query || "").trim();
+      const targetUrl = currentQuery
+        ? `${SITE_BASE}/?do=search&subaction=search&story=${encodeURIComponent(currentQuery)}`
+        : SITE_BASE;
+      loadUrl(targetUrl);
+    };
+
+    this.create = function () {
+      if ($) {
+        const bar = $(`
+          <div style="display:flex;gap:10px;padding:12px 16px;align-items:center;background:rgba(255,255,255,0.04)">
+            <input class="kinochilar-search-input selector" type="text" placeholder="Kino qidirish..." value="${currentQuery.replace(/"/g, "&quot;")}"
+              style="flex:1;padding:10px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:#181818;color:#fff;font-size:15px">
+            <div class="kinochilar-search-btn selector" style="padding:10px 18px;border-radius:8px;background:#e50914;color:#fff;cursor:pointer;font-weight:600">Qidirish</div>
+            <div class="kinochilar-reset-btn selector" style="padding:10px 14px;border-radius:8px;background:#333;color:#fff;cursor:pointer">Barchasi</div>
+          </div>
+        `);
+
+        const input = bar.find(".kinochilar-search-input");
+        const btn = bar.find(".kinochilar-search-btn");
+        const resetBtn = bar.find(".kinochilar-reset-btn");
+
+        const trigger = () => runSearch(input.val());
+        btn.on("hover:enter click", trigger);
+        resetBtn.on("hover:enter click", () => {
+          input.val("");
+          runSearch("");
+        });
+        input.on("keydown", (e) => {
+          if (e.key === "Enter" || e.keyCode === 13) trigger();
+        });
+
+        html.append(bar);
+      }
+
+      const targetUrl = currentQuery
+        ? `${SITE_BASE}/?do=search&subaction=search&story=${encodeURIComponent(currentQuery)}`
+        : object.url || SITE_BASE;
+      loadUrl(targetUrl);
 
       return this.render();
     };
 
-    this.build = function () {
+    this.build = function (body) {
       if (!$) return;
-      const grid = $('<div class="kinochilar-grid" style="display:flex;flex-wrap:wrap;gap:16px;padding:16px"></div>');
+      const grid = $('<div class="kinochilar-grid" style="display:flex;flex-wrap:wrap;gap:16px;padding:16px;padding-bottom:80px"></div>');
+
+      if (!items.length) {
+        grid.append('<div style="padding:20px">Hech narsa topilmadi</div>');
+      }
 
       items.forEach((item) => {
         const card = $(`
-          <div class="selector" style="width:180px;cursor:pointer">
-            <img src="${item.img}" style="width:180px;height:260px;object-fit:cover;border-radius:8px;background:#222">
-            <div style="margin-top:8px;font-size:14px">${item.title}</div>
+          <div class="selector" style="width:180px;cursor:pointer;flex-shrink:0">
+            <div style="width:180px;height:260px;border-radius:8px;background:#222;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#aaa;font-size:12px;text-align:center;padding:8px">
+              <img src="${item.img}" style="width:100%;height:100%;object-fit:cover;display:block">
+            </div>
+            <div style="margin-top:8px;font-size:14px;line-height:1.3">${item.title}</div>
           </div>
         `);
-        card.on("hover:enter", () => openMovie(item));
+
+        const imgNode = card.find("img");
+        imgNode.on("error", function () {
+          const cur = this.getAttribute("src") || "";
+          if (cur.includes("img.kinochilar.com")) {
+            this.src = cur.replace("https://img.kinochilar.com", SITE_BASE);
+          } else {
+            this.style.display = "none";
+            this.parentElement.textContent = item.title;
+          }
+        });
+
+        card.on("hover:enter click", () => openMovie(item));
         grid.append(card);
       });
 
-      scroll.append(grid);
-      html.append(scroll.render());
+      try {
+        scroll.append(grid);
+        body.append(scroll.render());
+        if (typeof scroll.update === "function") scroll.update();
+      } catch (_) {
+        body.append(grid);
+      }
+
       this.activity.loader(false);
       this.activity.toggle();
     };
@@ -227,12 +338,13 @@
     };
   }
 
-  function openKinochilarActivity() {
+  function openKinochilarActivity(query) {
     if (!window.Lampa || !Lampa.Activity) return;
     Lampa.Activity.push({
       url: SITE_BASE,
       title: "Kinochilar",
       component: "kinochilar_view",
+      search: query || "",
       page: 1
     });
   }
@@ -250,7 +362,7 @@
         <div class="menu__text">Kinochilar</div>
       </li>
     `);
-    item.on("hover:enter click", openKinochilarActivity);
+    item.on("hover:enter click", () => openKinochilarActivity(""));
     menuList.append(item);
   }
 
@@ -266,7 +378,7 @@
       const menuPayload = {
         title: "Kinochilar",
         icon: '<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M4 6h16v12H4z"/></svg>',
-        onSelect: openKinochilarActivity
+        onSelect: () => openKinochilarActivity("")
       };
 
       if (Lampa.Menu && typeof Lampa.Menu.add === "function") {
