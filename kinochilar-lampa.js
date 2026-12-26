@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.3.0
+// @version     0.4.0
 // @description Kinochilar.com uchun Lampa plagini (720p/1080p)
 // ==/UserScript==
 
 (function () {
   const WORKER_BASE = "https://rough-band-d24e.ajuraev0820.workers.dev";
   const SITE_BASE = "https://kinochilar.com";
+  const IMG_BASE = "https://img.kinochilar.com";
   const $ = window.$ || window.jQuery;
 
   function notify(msg) {
@@ -19,9 +20,19 @@
 
   function toAbsUrl(href) {
     if (!href) return "";
+    if (href.startsWith("//")) return "https:" + href;
     if (href.startsWith("http")) return href;
     if (!href.startsWith("/")) href = "/" + href;
     return SITE_BASE + href;
+  }
+
+  function toImageUrl(src) {
+    if (!src) return "";
+    if (src.startsWith("//")) return "https:" + src;
+    if (src.startsWith("http")) return src;
+    if (!src.startsWith("/")) src = "/" + src;
+    if (src.startsWith("/uploads/")) return IMG_BASE + src;
+    return SITE_BASE + src;
   }
 
   async function fetchHtml(urlOrPath) {
@@ -33,13 +44,14 @@
 
   function extractMp4FromHtml(html) {
     const match = html.match(/file=([^&"']+)/i);
-    if (!match) return null;
-    try {
-      const decoded = decodeURIComponent(match[1]);
-      return decoded.startsWith("http") ? decoded : null;
-    } catch (_) {
-      return null;
+    if (match) {
+      try {
+        const decoded = decodeURIComponent(match[1]);
+        if (decoded.startsWith("http")) return decoded;
+      } catch (_) {}
     }
+    const direct = html.match(/https?:\/\/[^\s"'<>]+?\.(?:mp4|m3u8)[^\s"'<>]*/i);
+    return direct ? direct[0] : null;
   }
 
   function extractQualities(html, pageUrl) {
@@ -60,6 +72,13 @@
       }
     });
 
+    doc.querySelectorAll('iframe[src]').forEach((f) => {
+      const src = toAbsUrl(f.getAttribute("src"));
+      if (src && !map.has("Player")) {
+        map.set("Player", { title: "Player", url: src, mp4: null });
+      }
+    });
+
     return Array.from(map.values());
   }
 
@@ -71,6 +90,7 @@
     doc.querySelectorAll('a[href*=".html"]').forEach((a) => {
       const href = toAbsUrl(a.getAttribute("href"));
       if (!href.includes("kinochilar.com/")) return;
+      if (/\/(top|kino-yangiliklari|sifat|player|user|index\.php)\.html$/i.test(href)) return;
       if (/\/(kino-yangiliklari|sifat|player|user|index\.php)\b/i.test(href)) return;
       if (seen.has(href)) return;
 
@@ -83,7 +103,8 @@
       const cleanTitle = title.replace(/\s+/g, " ").trim();
       if (!cleanTitle || cleanTitle.length < 2) return;
 
-      const poster = img ? toAbsUrl(img.getAttribute("src") || img.getAttribute("data-src") || "") : "";
+      const rawImg = img ? (img.getAttribute("data-src") || img.getAttribute("src") || "") : "";
+      const poster = toImageUrl(rawImg);
       seen.add(href);
       items.push({ title: cleanTitle, url: href, img: poster });
     });
@@ -113,7 +134,11 @@
       }
 
       const pickAndPlay = async (q) => {
-        const mp4 = q.mp4 || extractMp4FromHtml(await fetchHtml(q.url));
+        let mp4 = q.mp4;
+        if (!mp4 && q.url) {
+          const subHtml = await fetchHtml(q.url);
+          mp4 = extractMp4FromHtml(subHtml);
+        }
         if (!mp4) {
           notify("MP4 ajratilmadi");
           return;
