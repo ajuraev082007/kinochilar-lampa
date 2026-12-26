@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.6.6
+// @version     0.6.7
 // @description Kinochilar.com uchun Lampa plagini (TV-friendly)
 // ==/UserScript==
 
@@ -184,6 +184,10 @@
     return /youtube\.com\/embed\/|youtu\.be\//i.test(html);
   }
 
+  function hasIframePlayer(html) {
+    return /<iframe[^>]+src=/i.test(html);
+  }
+
   function extractQualities(html, pageUrl) {
     const doc = new DOMParser().parseFromString(html, "text/html");
     const map = new Map();
@@ -200,6 +204,8 @@
 
     if (!map.size && hasOnlyYouTube(html)) {
       map.set("YouTube", { title: "Faqat YouTube (pleerda ochilmaydi)", url: pageUrl, youtubeOnly: true });
+    } else if (!map.size && hasIframePlayer(html)) {
+      map.set("Iframe", { title: "Tashqi pleer (MP4 topilmadi)", url: pageUrl, iframeOnly: true });
     }
     return Array.from(map.values());
   }
@@ -261,6 +267,10 @@
           notify("Faqat YouTube embed (MP4 yo‘q)");
           return;
         }
+        if (q.iframeOnly) {
+          notify("Tashqi iframe pleer (to‘g‘ridan-to‘g‘ri MP4 yo‘q)");
+          return;
+        }
         let mp4 = q.mp4;
         if (!mp4 && q.url) {
           const subHtml = await fetchHtml(q.url);
@@ -290,12 +300,23 @@
     }
   }
 
+  function openKinochilarActivity(query) {
+    if (!window.Lampa || !Lampa.Activity) return;
+    Lampa.Activity.push({
+      url: SITE_BASE,
+      title: query ? `Kinochilar: ${query}` : "Kinochilar",
+      component: "kinochilar_view",
+      search: query || "",
+      page: 1
+    });
+  }
+
   function KinochilarComponent(object) {
     const scroll = new Lampa.Scroll({ mask: true, over: true });
     const html = $ ? $('<div class="kinochilar-wrap" style="height:100%;overflow:hidden;display:flex;flex-direction:column"></div>') : document.createElement("div");
     let items = [];
     let currentQuery = (object.search || "").trim();
-    let searchBusy = false;
+    let searchLock = false;
 
     const loadUrl = (targetUrl) => {
       if ($ && html.find) html.find(".kinochilar-body").remove();
@@ -314,42 +335,39 @@
         });
     };
 
-    const runSearch = (query) => {
-      currentQuery = (query || "").trim();
-      const targetUrl = currentQuery
-        ? `${SITE_BASE}/?do=search&subaction=search&story=${encodeURIComponent(currentQuery)}`
-        : SITE_BASE;
-      loadUrl(targetUrl);
-    };
-
     const openSearchInput = () => {
-      if (searchBusy) return;
-      searchBusy = true;
+      if (searchLock) return;
+      if (document.querySelector(".keyboard")) return;
+      searchLock = true;
 
-      const fallbackPrompt = () => {
-        searchBusy = false;
-        const val = window.prompt("Kino nomini kiriting:", currentQuery || "");
-        if (val !== null) runSearch(val);
-        try { Lampa.Controller.toggle("content"); } catch (_) {}
+      const release = () => {
+        setTimeout(() => { searchLock = false; }, 350);
       };
 
-      setTimeout(() => {
-        try {
-          if (window.Lampa && Lampa.Input && typeof Lampa.Input.edit === "function") {
-            Lampa.Input.edit(
-              { title: "Kino qidirish", value: currentQuery, free: true, nosave: true },
-              (value) => {
-                searchBusy = false;
-                runSearch(value || "");
-                try { Lampa.Controller.toggle("content"); } catch (_) {}
-              }
-            );
-            setTimeout(() => { searchBusy = false; }, 1200);
-            return;
-          }
-        } catch (_) {}
-        fallbackPrompt();
-      }, 60);
+      const applyQuery = (val) => {
+        const q = String(val || "").trim();
+        release();
+        if (!q) return;
+        openKinochilarActivity(q);
+      };
+
+      try {
+        if (window.Lampa && Lampa.Input && typeof Lampa.Input.edit === "function") {
+          Lampa.Input.edit(
+            { title: "Kino qidirish", value: currentQuery, free: true, nosave: true },
+            (value) => applyQuery(value),
+            () => {
+              release();
+              try { Lampa.Controller.toggle("content"); } catch (_) {}
+            }
+          );
+          return;
+        }
+      } catch (_) {}
+
+      const val = window.prompt("Kino nomini kiriting:", currentQuery || "");
+      if (val !== null) applyQuery(val);
+      else release();
     };
 
     this.create = function () {
@@ -365,9 +383,7 @@
 
         bar.find(".kinochilar-search-btn").on("hover:enter click", openSearchInput);
         bar.find(".kinochilar-reset-btn").on("hover:enter click", () => {
-          currentQuery = "";
-          bar.find(".kinochilar-search-btn").text("Kino qidirish (bosing)...");
-          runSearch("");
+          openKinochilarActivity("");
         });
         html.append(bar);
       }
@@ -437,11 +453,6 @@
       try { scroll.destroy(); } catch (_) {}
       try { if ($ && html.remove) html.remove(); } catch (_) {}
     };
-  }
-
-  function openKinochilarActivity(query) {
-    if (!window.Lampa || !Lampa.Activity) return;
-    Lampa.Activity.push({ url: SITE_BASE, title: "Kinochilar", component: "kinochilar_view", search: query || "", page: 1 });
   }
 
   function addMenuFallback() {
