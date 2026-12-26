@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.5.0
+// @version     0.6.0
 // @description Kinochilar.com uchun Lampa plagini (720p/1080p)
 // ==/UserScript==
 
@@ -9,6 +9,13 @@
   const SITE_BASE = "https://kinochilar.com";
   const IMG_BASE = "https://img.kinochilar.com";
   const $ = window.$ || window.jQuery;
+
+  // Birinchi o'rinda Worker, yiqilsa zaxira relay/proxy'larga o'tadi
+  const PROXIES = [
+    WORKER_BASE,
+    "https://api.allorigins.win/raw?url=",
+    "https://corsproxy.io/?"
+  ];
 
   function notify(msg) {
     try {
@@ -74,11 +81,97 @@
     return toImageUrl(first);
   }
 
-  async function fetchHtml(urlOrPath) {
+  function xhrGet(url, timeoutMs = 7000) {
+    return new Promise((resolve, reject) => {
+      try {
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", url, true);
+        xhr.timeout = timeoutMs;
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.responseText);
+          else reject(new Error("HTTP " + xhr.status));
+        };
+        xhr.onerror = () => reject(new Error("XHR error"));
+        xhr.ontimeout = () => reject(new Error("XHR timeout"));
+        xhr.send();
+      } catch (e) {
+        reject(e);
+      }
+    });
+  }
+
+  function lampaRequestGet(endpoint, timeoutMs = 7000) {
+    return new Promise((resolve, reject) => {
+      if (!window.Lampa || !Lampa.Reguest) {
+        reject(new Error("Lampa.Reguest unavailable"));
+        return;
+      }
+      let done = false;
+      const timer = setTimeout(() => {
+        if (!done) {
+          done = true;
+          reject(new Error("Lampa.Reguest timeout"));
+        }
+      }, timeoutMs);
+
+      try {
+        const req = new Lampa.Reguest();
+        req.native(
+          endpoint,
+          (text) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            resolve(typeof text === "string" ? text : JSON.stringify(text));
+          },
+          (err) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            reject(err || new Error("Lampa.Reguest error"));
+          }
+        );
+      } catch (e) {
+        clearTimeout(timer);
+        reject(e);
+      }
+    });
+  }
+
+  function buildEndpoint(base, encodedUrl) {
+    if (base.includes("?url=") || base.endsWith("=") || base.endsWith("?")) {
+      return base + encodedUrl;
+    }
+    return `${base}?url=${encodedUrl}`;
+  }
+
+  async function fetchHtml(urlOrPath, retriesPerProxy = 2) {
     const fullUrl = toAbsUrl(urlOrPath);
-    const res = await fetch(`${WORKER_BASE}?url=${encodeURIComponent(fullUrl)}`);
-    if (!res.ok) throw new Error("HTTP " + res.status);
-    return await res.text();
+    const encoded = encodeURIComponent(fullUrl);
+    let lastErr;
+
+    for (const base of PROXIES) {
+      const endpoint = buildEndpoint(base, encoded);
+
+      for (let attempt = 0; attempt <= retriesPerProxy; attempt++) {
+        try {
+          return await xhrGet(endpoint, 7000);
+        } catch (err) {
+          lastErr = err;
+          if (attempt < retriesPerProxy) {
+            await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+          }
+        }
+      }
+
+      try {
+        return await lampaRequestGet(endpoint, 7000);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+
+    throw lastErr || new Error("Barcha proxy javob bermadi");
   }
 
   function extractMp4FromHtml(html) {
