@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.7.2
-// @description Kinochilar.com uchun Lampa plagini (fixed parser, clean pagination, TV-friendly search)
+// @version     0.7.3
+// @description Kinochilar.com uchun Lampa plagini (real maxPage, clean filters, YouTube/serial notice)
 // ==/UserScript==
 
 (function () {
@@ -63,6 +63,20 @@
 
     const normalized = clean.endsWith("/") ? clean : clean + "/";
     return `${normalized}page/${p}/`;
+  }
+
+  function extractMaxPage(html, currentPage) {
+    try {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const nums = [...doc.querySelectorAll(".navigation a, .pagi a, .pages a, a[href*='/page/']")]
+        .map((a) => Number((a.textContent || "").trim()))
+        .filter((n) => Number.isFinite(n) && n > 0 && n < 5000);
+      if (!nums.length) return null;
+      const maxFound = Math.max(...nums);
+      return Math.max(maxFound, Number(currentPage) || 1);
+    } catch (_) {
+      return null;
+    }
   }
 
   function toImageUrl(src) {
@@ -213,6 +227,11 @@
     return null;
   }
 
+  function extractYouTubeEmbed(html) {
+    const m = html.match(/(?:https?:)?\/\/(?:www\.)?(?:youtube\.com\/embed\/|youtu\.be\/)([A-Za-z0-9_-]{6,})/i);
+    return m ? `https://www.youtube.com/watch?v=${m[1]}` : null;
+  }
+
   function hasOnlyYouTube(html) {
     return /youtube\.com\/embed\/|youtu\.be\//i.test(html);
   }
@@ -236,7 +255,8 @@
     });
 
     if (!map.size && hasOnlyYouTube(html)) {
-      map.set("YouTube", { title: "Faqat YouTube (pleerda ochilmaydi)", url: pageUrl, youtubeOnly: true });
+      const ytUrl = extractYouTubeEmbed(html);
+      map.set("YouTube", { title: "Faqat YouTube (pleerda ochilmaydi)", url: pageUrl, youtubeOnly: true, ytUrl });
     } else if (!map.size && hasIframePlayer(html)) {
       map.set("Iframe", { title: "Tashqi pleer (MP4 topilmadi)", url: pageUrl, iframeOnly: true });
     }
@@ -246,8 +266,8 @@
   function isNonMovieUrl(href, title) {
     if (!href.startsWith(SITE_BASE + "/")) return true;
     if (/\/top(?:[-_]?100)?\.html$/i.test(href)) return true;
-    if (/\/(kino-yangiliklari|sifat|player|user|index\.php|login|register|lostpassword|rules)\b/i.test(href)) return true;
-    if (/^top\s*100$/i.test(title.trim())) return true;
+    if (/\/(kino-yangiliklari|sifat|player|user|index\.php|login|register|lostpassword|rules|mualliflarga|copyright|dmca|reklama|kontakty|o-sayte)\b/i.test(href)) return true;
+    if (/^(top\s*100|mualliflarga|copyright|dmca|reklama)$/i.test(title.trim())) return true;
     return false;
   }
 
@@ -299,7 +319,7 @@
 
       const pickAndPlay = async (q) => {
         if (q.youtubeOnly) {
-          notify("Faqat YouTube embed (MP4 yo‘q)");
+          notify(q.ytUrl ? `Faqat YouTube embed (MP4 yo‘q): ${q.ytUrl}` : "Faqat YouTube embed (MP4 yo‘q)");
           return;
         }
         if (q.iframeOnly) {
@@ -311,7 +331,8 @@
           const subHtml = await fetchHtml(q.url);
           mp4 = extractMp4FromHtml(subHtml);
           if (!mp4 && hasOnlyYouTube(subHtml)) {
-            notify("Faqat YouTube embed (MP4 yo‘q)");
+            const ytUrl = extractYouTubeEmbed(subHtml);
+            notify(ytUrl ? `Faqat YouTube embed (MP4 yo‘q): ${ytUrl}` : "Faqat YouTube embed (MP4 yo‘q)");
             return;
           }
         }
@@ -407,6 +428,7 @@
     const scroll = new Lampa.Scroll({ mask: true, over: true });
     const html = $ ? $('<div class="kinochilar-wrap" style="height:100%;overflow:hidden;display:flex;flex-direction:column"></div>') : document.createElement("div");
     let items = [];
+    let maxPage = null;
     const currentQuery = (object.search || "").trim();
     const currentUrl = stripPageSuffix(toAbsUrl(object.url || "/"));
     const currentPath = currentUrl.replace(SITE_BASE, "") || "/";
@@ -420,6 +442,7 @@
       fetchHtml(targetUrl)
         .then((pageHtml) => {
           items = parseList(pageHtml);
+          maxPage = extractMaxPage(pageHtml, currentPage);
           this.build(body);
         })
         .catch(() => {
@@ -500,10 +523,11 @@
         grid.append(card);
       });
 
+      const pageLabel = maxPage ? `${currentPage}/${maxPage}-sahifa` : `${currentPage}-sahifa`;
       const pager = $(`
         <div style="display:flex;gap:12px;align-items:center;justify-content:center;padding:12px 16px 80px">
           ${currentPage > 1 ? `<div class="kc-prev selector" style="padding:10px 18px;border-radius:8px;background:#333;color:#fff;cursor:pointer">Oldingi (${currentPage - 1})</div>` : ""}
-          <div style="padding:10px 14px;color:#bbb;font-size:14px">${currentPage}-sahifa (${items.length} ta)</div>
+          <div style="padding:10px 14px;color:#bbb;font-size:14px">${pageLabel} (${items.length} ta)</div>
           <div class="kc-next selector" style="padding:10px 18px;border-radius:8px;background:#e50914;color:#fff;font-weight:600;cursor:pointer">Keyingi (${currentPage + 1})</div>
         </div>
       `);
