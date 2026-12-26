@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.6.0
+// @version     0.6.2
 // @description Kinochilar.com uchun Lampa plagini (720p/1080p)
 // ==/UserScript==
 
@@ -81,6 +81,27 @@
     return toImageUrl(first);
   }
 
+  function fetchGet(url, timeoutMs = 7000) {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = setTimeout(() => {
+      if (ctrl) ctrl.abort();
+    }, timeoutMs);
+
+    return fetch(url, {
+      cache: "no-store",
+      signal: ctrl ? ctrl.signal : undefined
+    })
+      .then(async (res) => {
+        clearTimeout(timer);
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return await res.text();
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        throw err;
+      });
+  }
+
   function xhrGet(url, timeoutMs = 7000) {
     return new Promise((resolve, reject) => {
       try {
@@ -138,29 +159,42 @@
     });
   }
 
-  function buildEndpoint(base, encodedUrl) {
-    if (base.includes("?url=") || base.endsWith("=") || base.endsWith("?")) {
-      return base + encodedUrl;
+  function buildEndpoint(base, rawUrl) {
+    let cleanBase = String(base || "").trim();
+    const encoded = encodeURIComponent(rawUrl);
+
+    if (cleanBase.includes("?url=")) {
+      return cleanBase + encoded;
     }
-    return `${base}?url=${encodedUrl}`;
+    if (cleanBase.endsWith("=") || cleanBase.endsWith("?")) {
+      return cleanBase + encoded;
+    }
+    cleanBase = cleanBase.replace(/\/+$/, "");
+    return `${cleanBase}/?url=${encoded}`;
   }
 
-  async function fetchHtml(urlOrPath, retriesPerProxy = 2) {
+  async function fetchHtml(urlOrPath, retriesPerProxy = 1) {
     const fullUrl = toAbsUrl(urlOrPath);
-    const encoded = encodeURIComponent(fullUrl);
     let lastErr;
 
     for (const base of PROXIES) {
-      const endpoint = buildEndpoint(base, encoded);
+      const endpoint = buildEndpoint(base, fullUrl);
 
       for (let attempt = 0; attempt <= retriesPerProxy; attempt++) {
+        try {
+          return await fetchGet(endpoint, 7000);
+        } catch (err) {
+          lastErr = err;
+        }
+
         try {
           return await xhrGet(endpoint, 7000);
         } catch (err) {
           lastErr = err;
-          if (attempt < retriesPerProxy) {
-            await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
-          }
+        }
+
+        if (attempt < retriesPerProxy) {
+          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
         }
       }
 
