@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.6.4
+// @version     0.6.5
 // @description Kinochilar.com uchun Lampa plagini (720p/1080p)
 // ==/UserScript==
 
@@ -106,7 +106,7 @@
     return toImageUrl(candidates[0] || "");
   }
 
-  function fetchGet(url, timeoutMs = 7000) {
+  function fetchGet(url, timeoutMs = 8000) {
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = setTimeout(() => {
       if (ctrl) ctrl.abort();
@@ -127,7 +127,7 @@
       });
   }
 
-  function xhrGet(url, timeoutMs = 7000) {
+  function xhrGet(url, timeoutMs = 8000) {
     return new Promise((resolve, reject) => {
       try {
         const xhr = new XMLHttpRequest();
@@ -146,7 +146,7 @@
     });
   }
 
-  function lampaRequestGet(endpoint, timeoutMs = 7000) {
+  function lampaRequestGet(endpoint, timeoutMs = 8000) {
     return new Promise((resolve, reject) => {
       if (!window.Lampa || !Lampa.Reguest) {
         reject(new Error("Lampa.Reguest unavailable"));
@@ -203,13 +203,13 @@
 
       for (let attempt = 0; attempt <= retriesPerProxy; attempt++) {
         try {
-          return await fetchGet(endpoint, 7000);
+          return await fetchGet(endpoint, 8000);
         } catch (err) {
           lastErr = err;
         }
 
         try {
-          return await xhrGet(endpoint, 7000);
+          return await xhrGet(endpoint, 8000);
         } catch (err) {
           lastErr = err;
         }
@@ -220,7 +220,7 @@
       }
 
       try {
-        return await lampaRequestGet(endpoint, 7000);
+        return await lampaRequestGet(endpoint, 8000);
       } catch (err) {
         lastErr = err;
       }
@@ -265,10 +265,8 @@
     return null;
   }
 
-  function extractYouTubeUrl(html) {
-    const m = html.match(/https?:\/\/(?:www\.)?(?:youtube\.com\/embed\/|youtu\.be\/)([A-Za-z0-9_-]{6,})/i);
-    if (!m) return null;
-    return `https://www.youtube.com/watch?v=${m[1]}`;
+  function hasOnlyYouTube(html) {
+    return /youtube\.com\/embed\/|youtu\.be\//i.test(html);
   }
 
   function extractQualities(html, pageUrl) {
@@ -289,18 +287,9 @@
       }
     });
 
-    doc.querySelectorAll("iframe[src], iframe[data-src]").forEach((f) => {
-      const src = toAbsUrl(f.getAttribute("src") || f.getAttribute("data-src") || "");
-      if (!src) return;
-      if (/youtube\.com\/embed\/|youtu\.be\//i.test(src)) {
-        const yt = extractYouTubeUrl(src) || src;
-        if (!map.has("YouTube")) {
-          map.set("YouTube", { title: "YouTube (tashqi)", url: yt, youtube: yt });
-        }
-      } else if (!map.has("Player")) {
-        map.set("Player", { title: "Player", url: src, mp4: null });
-      }
-    });
+    if (!map.size && hasOnlyYouTube(html)) {
+      map.set("YouTube", { title: "Faqat YouTube (pleerda ochilmaydi)", url: pageUrl, youtubeOnly: true });
+    }
 
     return Array.from(map.values());
   }
@@ -341,7 +330,7 @@
       items.push({ title: cleanTitle, url: href, img: poster });
     });
 
-    return items.slice(0, 60);
+    return items.slice(0, 80);
   }
 
   function playMp4(mp4Url, title) {
@@ -351,7 +340,7 @@
         url: mp4Url
       });
     } else {
-      window.open(mp4Url, "_blank");
+      notify("Lampa pleer topilmadi");
     }
   }
 
@@ -366,22 +355,17 @@
       }
 
       const pickAndPlay = async (q) => {
-        if (q.youtube) {
-          notify("YouTube havolasi yangi oynada ochilmoqda");
-          window.open(q.youtube, "_blank");
+        if (q.youtubeOnly) {
+          notify("Bu sahifada faqat YouTube embed bor, pleerda ochilmaydi");
           return;
         }
         let mp4 = q.mp4;
         if (!mp4 && q.url) {
           const subHtml = await fetchHtml(q.url);
           mp4 = extractMp4FromHtml(subHtml);
-          if (!mp4) {
-            const yt = extractYouTubeUrl(subHtml);
-            if (yt) {
-              notify("YouTube havolasi yangi oynada ochilmoqda");
-              window.open(yt, "_blank");
-              return;
-            }
+          if (!mp4 && hasOnlyYouTube(subHtml)) {
+            notify("Bu sahifada faqat YouTube embed bor, pleerda ochilmaydi");
+            return;
           }
         }
         if (!mp4) {
@@ -441,29 +425,46 @@
       loadUrl(targetUrl);
     };
 
+    const openSearchInput = () => {
+      if (window.Lampa && Lampa.Input && typeof Lampa.Input.edit === "function") {
+        Lampa.Input.edit(
+          {
+            title: "Kino qidirish",
+            value: currentQuery,
+            free: true,
+            nosave: true
+          },
+          (value) => {
+            runSearch(value || "");
+            try { Lampa.Controller.toggle("content"); } catch (_) {}
+          }
+        );
+        return;
+      }
+
+      const val = window.prompt("Kino nomini kiriting:", currentQuery || "");
+      if (val !== null) runSearch(val);
+    };
+
     this.create = function () {
       if ($) {
         const bar = $(`
           <div style="display:flex;gap:10px;padding:12px 16px;align-items:center;background:rgba(255,255,255,0.04)">
-            <input class="kinochilar-search-input selector" type="text" placeholder="Kino qidirish..." value="${currentQuery.replace(/"/g, "&quot;")}"
-              style="flex:1;padding:10px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:#181818;color:#fff;font-size:15px">
-            <div class="kinochilar-search-btn selector" style="padding:10px 18px;border-radius:8px;background:#e50914;color:#fff;cursor:pointer;font-weight:600">Qidirish</div>
+            <div class="kinochilar-search-btn selector" style="flex:1;padding:10px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:#181818;color:#fff;font-size:15px;cursor:pointer">
+              ${currentQuery ? "Qidiruv: " + currentQuery.replace(/</g, "&lt;") : "Kino qidirish (bosing)..."}
+            </div>
             <div class="kinochilar-reset-btn selector" style="padding:10px 14px;border-radius:8px;background:#333;color:#fff;cursor:pointer">Barchasi</div>
           </div>
         `);
 
-        const input = bar.find(".kinochilar-search-input");
-        const btn = bar.find(".kinochilar-search-btn");
+        const searchBtn = bar.find(".kinochilar-search-btn");
         const resetBtn = bar.find(".kinochilar-reset-btn");
 
-        const trigger = () => runSearch(input.val());
-        btn.on("hover:enter click", trigger);
+        searchBtn.on("hover:enter click", openSearchInput);
         resetBtn.on("hover:enter click", () => {
-          input.val("");
+          currentQuery = "";
+          searchBtn.text("Kino qidirish (bosing)...");
           runSearch("");
-        });
-        input.on("keydown", (e) => {
-          if (e.key === "Enter" || e.keyCode === 13) trigger();
         });
 
         html.append(bar);
@@ -490,7 +491,7 @@
         const card = $(`
           <div class="selector" style="width:180px;cursor:pointer;flex-shrink:0">
             <div style="width:180px;height:260px;border-radius:8px;background:#222;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#aaa;font-size:12px;text-align:center;padding:8px">
-              ${initialSrc ? `<img src="${initialSrc}" style="width:100%;height:100%;object-fit:cover;display:block">` : item.title}
+              ${initialSrc ? `<img src="${initialSrc}" loading="lazy" style="width:100%;height:100%;object-fit:cover;display:block">` : item.title}
             </div>
             <div style="margin-top:8px;font-size:14px;line-height:1.3">${item.title}</div>
           </div>
