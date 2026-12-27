@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.8.6
-// @description Kinochilar.com uchun Lampa plagini (0.8.2 base + /player/iframe/ vs.file + click/focus fix)
+// @version     0.8.7
+// @description Kinochilar.com uchun Lampa plagini (poster fallback, catalog filter, episode chunks, quality picker)
 // ==/UserScript==
 
 (function () {
@@ -544,8 +544,13 @@
         isCollection: isCollectionUrl(href)
       };
 
-      if (item.isNews) { if (isSearch) fallbackNews.push(item); }
-      else movies.push(item);
+      if (item.isNews) {
+        if (isSearch) fallbackNews.push(item);
+      } else if (!isCollectionPage && item.isCollection && !isSearch) {
+        // "Barchasi" va boshqa kataloglarda kolleksiya kartochkalarini aralashtirmaymiz
+      } else {
+        movies.push(item);
+      }
     });
 
     if (isSearch && movies.length === 0 && fallbackNews.length > 0) return fallbackNews;
@@ -576,15 +581,21 @@
     notify(`${label || "Havola"}: ${url}`);
   }
 
-  function pickQualityAndPlay(qualities, title, fallbackUrl) {
+  function pickQualityAndPlay(qualities, title, fallbackUrl, alwaysShowMenu = false) {
     const mp4Qualities = qualities.filter((q) => q.mp4);
     const list = mp4Qualities.length ? mp4Qualities : qualities;
     if (!list.length) return openExternalLink(fallbackUrl, "Pleer topilmadi");
 
-    if (list.length === 1 || !window.Lampa || !Lampa.Select) {
+    if (!alwaysShowMenu && (list.length === 1 || !window.Lampa || !Lampa.Select)) {
       const only = list[0];
       if (only.mp4) return playMp4(only.mp4, `${title} (${only.title})`);
       if (only.youtubeOnly) return openExternalLink(only.ytUrl || fallbackUrl, "YouTube (tashqi)");
+      return openExternalLink(only.url || fallbackUrl, "Tashqi pleer");
+    }
+
+    if (!window.Lampa || !Lampa.Select) {
+      const only = list[0];
+      if (only.mp4) return playMp4(only.mp4, `${title} (${only.title})`);
       return openExternalLink(only.url || fallbackUrl, "Tashqi pleer");
     }
 
@@ -601,13 +612,62 @@
     });
   }
 
+  function showEpisodesGrouped(episodes, seriesTitle) {
+    const CHUNK_SIZE = 30;
+    if (!window.Lampa || !Lampa.Select || episodes.length <= CHUNK_SIZE) {
+      Lampa.Select.show({
+        title: `${seriesTitle} — qismni tanlang`,
+        items: episodes.map((ep) => ({ title: ep.title, ep })),
+        onSelect: async (sel) => {
+          try { await openEpisodeUrl(sel.ep.url, `${seriesTitle} — ${sel.ep.title}`); }
+          catch (err) {
+            console.error("[Kinochilar] episode:", err);
+            notify("Qism xatosi: " + (err && err.message ? err.message : "tarmoq"));
+          }
+        },
+        onBack: () => { try { Lampa.Controller.toggle("content"); } catch (_) {} }
+      });
+      return;
+    }
+
+    const chunks = [];
+    for (let i = 0; i < episodes.length; i += CHUNK_SIZE) {
+      const slice = episodes.slice(i, i + CHUNK_SIZE);
+      const first = slice[0] && slice[0].num && slice[0].num < 999999 ? slice[0].num : i + 1;
+      const last = slice[slice.length - 1] && slice[slice.length - 1].num && slice[slice.length - 1].num < 999999
+        ? slice[slice.length - 1].num
+        : i + slice.length;
+      chunks.push({ title: `${first}–${last}-qismlar (${slice.length} ta)`, slice });
+    }
+
+    Lampa.Select.show({
+      title: `${seriesTitle} — qismlar guruhi`,
+      items: chunks,
+      onSelect: (grp) => {
+        Lampa.Select.show({
+          title: `${seriesTitle} (${grp.title})`,
+          items: grp.slice.map((ep) => ({ title: ep.title, ep })),
+          onSelect: async (sel) => {
+            try { await openEpisodeUrl(sel.ep.url, `${seriesTitle} — ${sel.ep.title}`); }
+            catch (err) {
+              console.error("[Kinochilar] episode:", err);
+              notify("Qism xatosi: " + (err && err.message ? err.message : "tarmoq"));
+            }
+          },
+          onBack: () => showEpisodesGrouped(episodes, seriesTitle)
+        });
+      },
+      onBack: () => { try { Lampa.Controller.toggle("content"); } catch (_) {} }
+    });
+  }
+
   async function openEpisodeUrl(episodeUrl, seriesTitle) {
     notify("Qism yuklanmoqda: " + seriesTitle);
     const epHtml = await fetchHtml(episodeUrl, 0);
     if (hasGeoBlock(epHtml)) return notify("Bu qism hududiy cheklov sabab Lampa'da ochilmaydi");
 
     const qualities = await resolveQualitiesWithIframeFallback(epHtml, episodeUrl);
-    if (qualities.length) return pickQualityAndPlay(qualities, seriesTitle, episodeUrl);
+    if (qualities.length) return pickQualityAndPlay(qualities, seriesTitle, episodeUrl, qualities.length > 1);
 
     const yt = extractYouTubeUrls(epHtml)[0];
     if (yt) return openExternalLink(yt, "YouTube (tashqi)");
@@ -629,18 +689,7 @@
 
       const episodes = extractEpisodeUrls(html, item.url);
       if (episodes.length > 1 && window.Lampa && Lampa.Select) {
-        Lampa.Select.show({
-          title: `${item.title} — qismni tanlang`,
-          items: episodes.map((ep) => ({ title: ep.title, ep })),
-          onSelect: async (sel) => {
-            try { await openEpisodeUrl(sel.ep.url, `${item.title} — ${sel.ep.title}`); }
-            catch (err) {
-              console.error("[Kinochilar] episode:", err);
-              notify("Qism xatosi: " + (err && err.message ? err.message : "tarmoq"));
-            }
-          },
-          onBack: () => { try { Lampa.Controller.toggle("content"); } catch (_) {} }
-        });
+        showEpisodesGrouped(episodes, item.title);
         return;
       }
       if (episodes.length === 1 && episodes[0].url !== item.url) {
@@ -654,7 +703,7 @@
         openExternalLink(item.url, "Sayt sahifasi (pleer topilmadi)");
         return;
       }
-      pickQualityAndPlay(qualities, item.title, item.url);
+      pickQualityAndPlay(qualities, item.title, item.url, qualities.length > 1);
     } catch (err) {
       console.error("[Kinochilar] openMovie:", err);
       notify("Xato: " + (err && err.message ? err.message : "ochib bo‘lmadi"));
@@ -818,7 +867,7 @@
         const card = $(`
           <div class="selector" style="width:180px;cursor:pointer;flex-shrink:0">
             <div style="width:180px;height:260px;border-radius:8px;background:linear-gradient(160deg,#262626,#141414);border:1px solid rgba(255,255,255,0.08);overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#bbb;font-size:12px;text-align:center;padding:8px;box-sizing:border-box">
-              ${initialSrc ? `<img src="${initialSrc}" loading="lazy" style="width:100%;height:100%;object-fit:cover;display:block">` : `<div style="font-size:11px;opacity:0.6;margin-bottom:6px">POSTER YO‘Q</div><div>${item.title}</div>`}
+              ${initialSrc ? `<img src="${initialSrc}" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover;display:block">` : `<div style="font-size:11px;opacity:0.6;margin-bottom:6px">POSTER YO‘Q</div><div>${item.title}</div>`}
             </div>
             <div style="margin-top:8px;font-size:14px;line-height:1.3">${item.title}</div>
             ${badge}
@@ -830,8 +879,11 @@
           step += 1;
           const cur = item.img || "";
           if (step === 1 && cur) this.src = cur;
-          else if (step === 2 && cur.includes("img.kinochilar.com")) this.src = cur.replace("https://img.kinochilar.com", SITE_BASE);
-          else {
+          else if (step === 2 && cur.includes("img.kinochilar.com")) {
+            this.src = proxyImageUrl(cur.replace("https://img.kinochilar.com", SITE_BASE));
+          } else if (step === 3 && cur.includes("img.kinochilar.com")) {
+            this.src = cur.replace("https://img.kinochilar.com", SITE_BASE);
+          } else {
             this.style.display = "none";
             this.parentElement.innerHTML = `<div style="font-size:11px;opacity:0.6;margin-bottom:6px">POSTER YO‘Q</div><div>${item.title}</div>`;
           }
