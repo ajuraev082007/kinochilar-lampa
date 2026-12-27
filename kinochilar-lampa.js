@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.8.3
-// @description Kinochilar.com uchun Lampa plagini (complete init, hero/card dedupe, PlayerJS qualities)
+// @version     0.8.4
+// @description Kinochilar.com uchun Lampa plagini (fast fetch, full PlayerJS/JSON extract, complete init)
 // ==/UserScript==
 
 (function () {
@@ -143,7 +143,7 @@
     return "";
   }
 
-  function fetchGet(url, timeoutMs = 8000) {
+  function fetchGet(url, timeoutMs = 4500) {
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = setTimeout(() => { if (ctrl) ctrl.abort(); }, timeoutMs);
     return fetch(url, { cache: "no-store", signal: ctrl ? ctrl.signal : undefined })
@@ -155,7 +155,7 @@
       .catch((err) => { clearTimeout(timer); throw err; });
   }
 
-  function xhrGet(url, timeoutMs = 8000) {
+  function xhrGet(url, timeoutMs = 4500) {
     return new Promise((resolve, reject) => {
       try {
         const xhr = new XMLHttpRequest();
@@ -169,7 +169,7 @@
     });
   }
 
-  function lampaRequestGet(endpoint, timeoutMs = 8000) {
+  function lampaRequestGet(endpoint, timeoutMs = 4500) {
     return new Promise((resolve, reject) => {
       if (!window.Lampa || !Lampa.Reguest) return reject(new Error("Lampa.Reguest unavailable"));
       let done = false;
@@ -193,17 +193,17 @@
     return `${cleanBase.replace(/\/+$/, "")}/?url=${encoded}`;
   }
 
-  async function fetchHtml(urlOrPath, retriesPerProxy = 1) {
+  async function fetchHtml(urlOrPath, retriesPerProxy = 0) {
     const fullUrl = toAbsUrl(urlOrPath);
     let lastErr;
     for (const base of PROXIES) {
       const endpoint = buildEndpoint(base, fullUrl);
       for (let attempt = 0; attempt <= retriesPerProxy; attempt++) {
-        try { return await fetchGet(endpoint, 8000); } catch (e) { lastErr = e; }
-        try { return await xhrGet(endpoint, 8000); } catch (e) { lastErr = e; }
-        if (attempt < retriesPerProxy) await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+        try { return await fetchGet(endpoint, 4500); } catch (e) { lastErr = e; }
+        try { return await xhrGet(endpoint, 4500); } catch (e) { lastErr = e; }
+        if (attempt < retriesPerProxy) await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
       }
-      try { return await lampaRequestGet(endpoint, 8000); } catch (e) { lastErr = e; }
+      try { return await lampaRequestGet(endpoint, 4500); } catch (e) { lastErr = e; }
     }
     throw lastErr || new Error("Proxy javob bermadi");
   }
@@ -230,7 +230,7 @@
         `${SITE_BASE}/?do=search&subaction=search&story=${encodeURIComponent(query)}`,
         page
       );
-      return await fetchHtml(getUrl);
+      return await fetchHtml(getUrl, 0);
     }
   }
 
@@ -251,7 +251,7 @@
 
   function safeDecode(str) {
     let cur = String(str || "");
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 3; i++) {
       try {
         const next = decodeURIComponent(cur);
         if (next === cur) break;
@@ -295,10 +295,16 @@
     extractIframeUrls(html).forEach((ifUrl) => {
       extractPlayerJsQualitiesFromString(ifUrl).forEach((q) => found.add(q.mp4));
     });
-    const re = /https?:\/\/[^\s"'<>]+?\.(?:mp4|m3u8)[^\s"'<>]*/gi;
+    const decoded = safeDecode(html);
+    const re = /https?:\/\/[^\s"'<>]+?\.(?:mp4|m3u8)(?:[^\s"'<>]*)?/gi;
     let m;
-    while ((m = re.exec(safeDecode(html))) !== null) {
+    while ((m = re.exec(decoded)) !== null) {
       found.add(m[0].replace(/\\\//g, "/"));
+    }
+    const jsonFileRe = /["']?file["']?\s*[:=]\s*["']([^"']+\.(?:mp4|m3u8)[^"']*?)["']/gi;
+    while ((m = jsonFileRe.exec(decoded)) !== null) {
+      const abs = toAbsUrl(m[1].replace(/\\\//g, "/"));
+      if (abs) found.add(abs);
     }
     return Array.from(found);
   }
@@ -349,7 +355,9 @@
     extractAllMediaUrls(html).forEach((mp4, i) => {
       if (seen.has(mp4)) return;
       seen.add(mp4);
-      options.push({ title: `Manba ${i + 1} (MP4)`, url: pageUrl, mp4 });
+      const qMatch = mp4.match(/(2160|1440|1080|720|480|360)p?/i);
+      const label = qMatch ? `${qMatch[1]}p` : `Manba ${i + 1}`;
+      options.push({ title: label, url: pageUrl, mp4 });
     });
 
     if (!options.length && !hasGeoBlock(html)) {
@@ -422,9 +430,25 @@
   }
 
   function playMp4(mp4Url, title) {
+    if (!mp4Url) return notify("Video havola bo‘sh");
     if (window.Lampa && Lampa.Player && typeof Lampa.Player.play === "function") {
-      Lampa.Player.play({ title: title || "Kinochilar", url: mp4Url });
-    } else notify("Lampa pleer topilmadi");
+      try {
+        const payload = {
+          title: title || "Kinochilar",
+          url: mp4Url,
+          quality: { [title || "Auto"]: mp4Url }
+        };
+        Lampa.Player.play(payload);
+        if (typeof Lampa.Player.playlist === "function") {
+          Lampa.Player.playlist([payload]);
+        }
+      } catch (e) {
+        console.error("[Kinochilar] playMp4:", e);
+        notify("Pleer xatosi: " + (e && e.message ? e.message : "ochib bo‘lmadi"));
+      }
+    } else {
+      notify("Lampa pleer topilmadi");
+    }
   }
 
   function openExternalLink(url, label) {
@@ -458,7 +482,8 @@
   }
 
   async function openEpisodeUrl(episodeUrl, seriesTitle) {
-    const epHtml = await fetchHtml(episodeUrl);
+    notify("Qism yuklanmoqda: " + seriesTitle);
+    const epHtml = await fetchHtml(episodeUrl, 0);
     if (hasGeoBlock(epHtml)) return notify("Bu qism hududiy cheklov sabab Lampa'da ochilmaydi");
     const qualities = extractQualities(epHtml, episodeUrl);
     if (qualities.length) return pickQualityAndPlay(qualities, seriesTitle, episodeUrl);
@@ -466,12 +491,16 @@
   }
 
   async function openMovie(item) {
+    if (!item || !item.url) return notify("Film havolasi topilmadi");
     if (item.isCollection) {
       openKinochilarActivity("", item.url.replace(SITE_BASE, "") || "/kolleksiya/", 1);
       return;
     }
+
+    notify("Yuklanmoqda: " + item.title);
     try {
-      const html = await fetchHtml(item.url);
+      const html = await fetchHtml(item.url, 0);
+      if (!html) return notify("Sahifa bo‘sh qaytdi");
       if (hasGeoBlock(html)) return notify("Bu film hududiy cheklov sabab Lampa'da ochilmaydi (treyler emas)");
 
       const episodes = extractEpisodeUrls(html, item.url);
@@ -481,7 +510,10 @@
           items: episodes.map((ep) => ({ title: ep.title, ep })),
           onSelect: async (sel) => {
             try { await openEpisodeUrl(sel.ep.url, `${item.title} — ${sel.ep.title}`); }
-            catch (_) { notify("Qismni ochishda xato"); }
+            catch (err) {
+              console.error("[Kinochilar] openEpisode:", err);
+              notify("Qismni ochishda xato: " + (err && err.message ? err.message : "tarmoq"));
+            }
           },
           onBack: () => { try { Lampa.Controller.toggle("content"); } catch (_) {} }
         });
@@ -497,9 +529,12 @@
 
       const directMp4 = extractMp4FromHtml(html);
       if (directMp4) return playMp4(directMp4, item.title);
+
+      console.warn("[Kinochilar] Pleer topilmadi:", item.url);
       openExternalLink(item.url, "Sayt sahifasi");
-    } catch (_) {
-      notify("Kino/serial ochishda xato");
+    } catch (err) {
+      console.error("[Kinochilar] openMovie:", err);
+      notify("Xato: " + (err && err.message ? err.message : "kino/serial ochishda xato"));
     }
   }
 
@@ -606,7 +641,7 @@
       html.append(body);
       const req = currentQuery
         ? fetchSearchHtml(currentQuery, currentPage)
-        : fetchHtml(buildPageUrl(currentUrl || SITE_BASE, currentPage));
+        : fetchHtml(buildPageUrl(currentUrl || SITE_BASE, currentPage), 0);
       req.then((pageHtml) => {
         items = parseList(pageHtml, { isSearch: Boolean(currentQuery), isCollectionPage });
         maxPage = extractMaxPage(pageHtml, currentPage);
