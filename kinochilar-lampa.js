@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.8.8
-// @description Kinochilar.com uchun Lampa plagini (20-episode chunks + collections poster/filter fix)
+// @version     0.8.9
+// @description Kinochilar.com uchun Lampa plagini (custom episodes modal, poster fallback, catalog filter, quality picker)
 // ==/UserScript==
 
 (function () {
@@ -612,21 +612,66 @@
     });
   }
 
+  function openEpisodesModal(title, rows, onPick, onBack) {
+    if (!$) return;
+    $("#kinochilar-episodes-modal").remove();
+    const modal = $(`
+      <div id="kinochilar-episodes-modal" style="position:fixed;inset:0;z-index:999999;background:rgba(0,0,0,0.82);display:flex;align-items:center;justify-content:flex-end">
+        <div style="width:100%;max-width:460px;height:100%;background:#181818;border-left:1px solid rgba(255,255,255,0.16);display:flex;flex-direction:column;color:#fff">
+          <div style="padding:18px 20px;border-bottom:1px solid rgba(255,255,255,0.12);display:flex;align-items:center;justify-content:space-between;gap:12px">
+            <div style="font-size:17px;font-weight:700;line-height:1.3">${String(title || "").replace(/</g, "&lt;")}</div>
+            <div class="kc-ep-close selector" style="padding:8px 12px;border-radius:8px;background:#333;cursor:pointer;flex-shrink:0">Yopish</div>
+          </div>
+          <div class="kc-ep-list" style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px 36px;display:flex;flex-direction:column;gap:8px;-webkit-overflow-scrolling:touch"></div>
+        </div>
+      </div>
+    `);
+
+    const listEl = modal.find(".kc-ep-list");
+    rows.forEach((row) => {
+      const btn = $(`
+        <div class="selector" style="padding:13px 16px;border-radius:8px;background:#242424;cursor:pointer;font-size:15px;flex-shrink:0">
+          ${String(row.title || "").replace(/</g, "&lt;")}
+        </div>
+      `);
+      btn.on("click hover:enter", (e) => {
+        if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+        modal.remove();
+        onPick(row);
+      });
+      listEl.append(btn);
+    });
+
+    const closeModal = () => {
+      modal.remove();
+      if (typeof onBack === "function") onBack();
+      else { try { Lampa.Controller.toggle("content"); } catch (_) {} }
+    };
+    modal.find(".kc-ep-close").on("click hover:enter", closeModal);
+    modal.on("click", (e) => { if (e.target === modal[0]) closeModal(); });
+
+    $("body").append(modal);
+  }
+
   function showEpisodesGrouped(episodes, seriesTitle) {
     const CHUNK_SIZE = 20;
-    if (!window.Lampa || !Lampa.Select || episodes.length <= CHUNK_SIZE) {
-      Lampa.Select.show({
-        title: `${seriesTitle} — qismni tanlang`,
-        items: episodes.map((ep) => ({ title: ep.title, ep })),
-        onSelect: async (sel) => {
-          try { await openEpisodeUrl(sel.ep.url, `${seriesTitle} — ${sel.ep.title}`); }
-          catch (err) {
-            console.error("[Kinochilar] episode:", err);
-            notify("Qism xatosi: " + (err && err.message ? err.message : "tarmoq"));
-          }
-        },
-        onBack: () => { try { Lampa.Controller.toggle("content"); } catch (_) {} }
-      });
+    const shortTitle = String(seriesTitle || "").split(" Barcha ")[0].slice(0, 48);
+
+    const openEpisodeSafe = async (ep) => {
+      try {
+        await openEpisodeUrl(ep.url, `${shortTitle} — ${ep.title}`);
+      } catch (err) {
+        console.error("[Kinochilar] episode:", err);
+        notify("Qism xatosi: " + (err && err.message ? err.message : "tarmoq"));
+      }
+    };
+
+    if (episodes.length <= CHUNK_SIZE) {
+      openEpisodesModal(
+        `${shortTitle} — qismni tanlang`,
+        episodes.map((ep) => ({ title: ep.title, ep })),
+        (row) => openEpisodeSafe(row.ep)
+      );
       return;
     }
 
@@ -640,25 +685,22 @@
       chunks.push({ title: `${first}–${last}-qismlar (${slice.length} ta)`, slice });
     }
 
-    Lampa.Select.show({
-      title: `${seriesTitle} — qismlar guruhi`,
-      items: chunks,
-      onSelect: (grp) => {
-        Lampa.Select.show({
-          title: `${seriesTitle} (${grp.title})`,
-          items: grp.slice.map((ep) => ({ title: ep.title, ep })),
-          onSelect: async (sel) => {
-            try { await openEpisodeUrl(sel.ep.url, `${seriesTitle} — ${sel.ep.title}`); }
-            catch (err) {
-              console.error("[Kinochilar] episode:", err);
-              notify("Qism xatosi: " + (err && err.message ? err.message : "tarmoq"));
-            }
-          },
-          onBack: () => showEpisodesGrouped(episodes, seriesTitle)
-        });
-      },
-      onBack: () => { try { Lampa.Controller.toggle("content"); } catch (_) {} }
-    });
+    const openGroups = () => {
+      openEpisodesModal(
+        `${shortTitle} — qismlar guruhi`,
+        chunks,
+        (grp) => {
+          openEpisodesModal(
+            `${shortTitle} (${grp.title})`,
+            grp.slice.map((ep) => ({ title: ep.title, ep })),
+            (row) => openEpisodeSafe(row.ep),
+            openGroups
+          );
+        }
+      );
+    };
+
+    openGroups();
   }
 
   async function openEpisodeUrl(episodeUrl, seriesTitle) {
@@ -943,6 +985,7 @@
     this.stop = () => {};
     this.destroy = () => {
       $("#kinochilar-search-modal").remove();
+      $("#kinochilar-episodes-modal").remove();
       try { scroll.destroy(); } catch (_) {}
       try { if ($ && html.remove) html.remove(); } catch (_) {}
     };
