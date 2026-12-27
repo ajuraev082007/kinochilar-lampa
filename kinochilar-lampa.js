@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.8.7
-// @description Kinochilar.com uchun Lampa plagini (poster fallback, catalog filter, episode chunks, quality picker)
+// @version     0.8.8
+// @description Kinochilar.com uchun Lampa plagini (20-episode chunks + collections poster/filter fix)
 // ==/UserScript==
 
 (function () {
@@ -613,7 +613,7 @@
   }
 
   function showEpisodesGrouped(episodes, seriesTitle) {
-    const CHUNK_SIZE = 30;
+    const CHUNK_SIZE = 20;
     if (!window.Lampa || !Lampa.Select || episodes.length <= CHUNK_SIZE) {
       Lampa.Select.show({
         title: `${seriesTitle} — qismni tanlang`,
@@ -866,7 +866,7 @@
             : (item.isSerial ? `<div style="font-size:10px;color:#4ea8de;margin-top:4px">Serial</div>` : ""));
         const card = $(`
           <div class="selector" style="width:180px;cursor:pointer;flex-shrink:0">
-            <div style="width:180px;height:260px;border-radius:8px;background:linear-gradient(160deg,#262626,#141414);border:1px solid rgba(255,255,255,0.08);overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#bbb;font-size:12px;text-align:center;padding:8px;box-sizing:border-box">
+            <div class="kc-poster" style="width:180px;height:260px;border-radius:8px;background:linear-gradient(160deg,#262626,#141414);border:1px solid rgba(255,255,255,0.08);overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#bbb;font-size:12px;text-align:center;padding:8px;box-sizing:border-box">
               ${initialSrc ? `<img src="${initialSrc}" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover;display:block">` : `<div style="font-size:11px;opacity:0.6;margin-bottom:6px">POSTER YO‘Q</div><div>${item.title}</div>`}
             </div>
             <div style="margin-top:8px;font-size:14px;line-height:1.3">${item.title}</div>
@@ -884,8 +884,10 @@
           } else if (step === 3 && cur.includes("img.kinochilar.com")) {
             this.src = cur.replace("https://img.kinochilar.com", SITE_BASE);
           } else {
-            this.style.display = "none";
-            this.parentElement.innerHTML = `<div style="font-size:11px;opacity:0.6;margin-bottom:6px">POSTER YO‘Q</div><div>${item.title}</div>`;
+            const box = card.find(".kc-poster").get(0);
+            if (box) {
+              box.innerHTML = `<div style="font-size:11px;opacity:0.6;margin-bottom:6px">POSTER YO‘Q</div><div>${item.title}</div>`;
+            }
           }
         });
 
