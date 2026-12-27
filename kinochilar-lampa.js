@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.8.2
-// @description Kinochilar.com uchun Lampa plagini (PlayerJS multi-quality 480P/720P/1080P, real /kolleksiya/ routes)
+// @version     0.8.3
+// @description Kinochilar.com uchun Lampa plagini (complete init, hero/card dedupe, PlayerJS qualities)
 // ==/UserScript==
 
 (function () {
@@ -66,17 +66,12 @@
     const p = Math.max(1, Number(page) || 1);
     const clean = stripPageSuffix(toAbsUrl(baseUrl || "/"));
     if (p === 1) return clean;
-
     if (clean.includes("do=search")) {
       const u = new URL(clean);
       u.searchParams.set("search_start", String(p));
       return u.toString();
     }
-
-    if (/\.html$/i.test(clean)) {
-      return `${clean}?page=${p}`;
-    }
-
+    if (/\.html$/i.test(clean)) return `${clean}?page=${p}`;
     const normalized = clean.endsWith("/") ? clean : clean + "/";
     return `${normalized}page/${p}/`;
   }
@@ -88,8 +83,7 @@
         .map((a) => Number((a.textContent || "").trim()))
         .filter((n) => Number.isFinite(n) && n > 0 && n < 5000);
       if (!nums.length) return null;
-      const maxFound = Math.max(...nums);
-      return Math.max(maxFound, Number(currentPage) || 1);
+      return Math.max(Math.max(...nums), Number(currentPage) || 1);
     } catch (_) {
       return null;
     }
@@ -140,13 +134,6 @@
         const firstPart = srcset.split(",")[0].trim().split(/\s+/)[0];
         if (firstPart && !isPlaceholderImg(firstPart)) candidates.push(firstPart);
       }
-    });
-
-    const bgNodes = container && container.querySelectorAll ? [...container.querySelectorAll("[style*='background']")] : [];
-    bgNodes.forEach((el) => {
-      const st = el.getAttribute("style") || "";
-      const m = st.match(/url\(["']?([^"')]+)["']?\)/i);
-      if (m && m[1] && !isPlaceholderImg(m[1])) candidates.push(m[1]);
     });
 
     for (const c of candidates) {
@@ -259,7 +246,7 @@
   }
 
   function hasGeoBlock(html) {
-    return /hududiy\s*cheklov|onlayn\s*ko['’]?rib\s*bo['’]?lmaydi|mavjud\s*emas/i.test(html || "");
+    return /hududiy\s*cheklov|onlayn\s*ko['’]?rib\s*bo['’]?lmaydi/i.test(html || "");
   }
 
   function safeDecode(str) {
@@ -269,103 +256,27 @@
         const next = decodeURIComponent(cur);
         if (next === cur) break;
         cur = next;
-      } catch (_) {
-        break;
-      }
+      } catch (_) { break; }
     }
     return cur;
-  }
-
-  function normalizeMediaUrl(raw) {
-    if (!raw) return null;
-    const cleaned = safeDecode(raw).replace(/\\\//g, "/").replace(/&amp;/g, "&").trim();
-    return /^https?:\/\//i.test(cleaned) ? cleaned : null;
   }
 
   function extractPlayerJsQualitiesFromString(str) {
     const decoded = safeDecode(str || "");
     const m = decoded.match(/[?&]file=([^"'<>\s]+)/i);
-    const rawList = m ? m[1] : decoded;
-    const results = [];
+    const raw = m ? m[1] : decoded;
+    const out = [];
     const seen = new Set();
-
-    const parts = rawList.split(/,(?=\[|https?:\/\/)/i);
-    parts.forEach((part, idx) => {
-      const trimmed = part.trim();
-      const labelMatch = trimmed.match(/^\[([^\]]+)\]\s*(https?:\/\/.+)$/i);
-      const label = labelMatch ? labelMatch[1].trim() : `Manba ${idx + 1}`;
-      const url = normalizeMediaUrl(labelMatch ? labelMatch[2] : trimmed);
-      if (!url || !/\.(?:mp4|m3u8)(?:[?#]|$)/i.test(url)) return;
-      if (seen.has(url)) return;
+    const re = /(?:\[([^\]]+)\])?(https?:\/\/[^\s,"'<>]+?\.(?:mp4|m3u8)(?:[^\s,"'<>]*)?)/gi;
+    let match, idx = 0;
+    while ((match = re.exec(raw)) !== null) {
+      idx += 1;
+      const url = match[2].replace(/\\\//g, "/");
+      if (seen.has(url)) continue;
       seen.add(url);
-      results.push({ title: label, mp4: url });
-    });
-
-    return results;
-  }
-
-  function extractAllMediaUrls(html) {
-    const found = new Set();
-
-    // 1. PlayerJS iframe / file= ichidagi barcha sifatlar
-    const iframes = extractIframeUrls(html);
-    iframes.forEach((ifUrl) => {
-      extractPlayerJsQualitiesFromString(ifUrl).forEach((q) => found.add(q.mp4));
-    });
-
-    // 2. HTML ichidagi to'g'ridan-to'g'ri MP4/m3u8 lar
-    const regexes = [
-      /[?&]file=([^&"'\s<>]+)/gi,
-      /["']?(?:file|src|url|hls|mp4)["']?\s*[:=]\s*["'](https?:\\?\/\\?\/[^"'\s<>]+?\.(?:mp4|m3u8)[^"'\s<>]*)["']/gi,
-      /data-(?:file|src|video)=["'](https?:\/\/[^"'\s<>]+?\.(?:mp4|m3u8)[^"'\s<>]*)["']/gi,
-      /https?:\/\/[^\s"'<>]+?\.(?:mp4|m3u8)[^\s"'<>]*/gi
-    ];
-    regexes.forEach((re, idx) => {
-      let m;
-      while ((m = re.exec(html)) !== null) {
-        const raw = idx === 3 ? m[0] : m[1];
-        const norm = normalizeMediaUrl(raw);
-        if (norm) found.add(norm);
-      }
-    });
-    return Array.from(found);
-  }
-
-  function extractMp4FromHtml(html) {
-    const list = extractAllMediaUrls(html);
-    return list[0] || null;
-  }
-
-  function extractEpisodeUrls(html, pageUrl) {
-    const doc = new DOMParser().parseFromString(html, "text/html");
-    const map = new Map();
-    doc.querySelectorAll('a[href*="/episode/"]').forEach((a) => {
-      const href = toAbsUrl(a.getAttribute("href"));
-      if (!href || map.has(href)) return;
-      const m = href.match(/\/episode\/(\d+)\.html/i);
-      const num = m ? Number(m[1]) : null;
-      const rawText = (a.textContent || "").replace(/\s+/g, " ").trim();
-      const label = num ? `${num}-qism` : (rawText || "Qism");
-      map.set(href, { num: num || 999999, title: label, url: href });
-    });
-
-    if (!map.size && /\/episode\/\d+\.html/i.test(pageUrl)) {
-      const m = pageUrl.match(/\/episode\/(\d+)\.html/i);
-      const num = m ? Number(m[1]) : 1;
-      map.set(pageUrl, { num, title: `${num}-qism`, url: pageUrl });
+      out.push({ title: (match[1] || `Manba ${idx}`).trim(), mp4: url });
     }
-
-    return Array.from(map.values()).sort((a, b) => a.num - b.num);
-  }
-
-  function extractYouTubeUrls(html) {
-    const found = new Set();
-    const re = /(?:https?:)?\/\/(?:www\.)?(?:youtube\.com\/embed\/|youtu\.be\/)([A-Za-z0-9_-]{6,})/gi;
-    let m;
-    while ((m = re.exec(html)) !== null) {
-      found.add(`https://www.youtube.com/watch?v=${m[1]}`);
-    }
-    return Array.from(found);
+    return out;
   }
 
   function extractIframeUrls(html) {
@@ -379,101 +290,87 @@
     return Array.from(found);
   }
 
-  function hasOnlyYouTube(html) {
-    return extractYouTubeUrls(html).length > 0 && extractAllMediaUrls(html).length === 0;
+  function extractAllMediaUrls(html) {
+    const found = new Set();
+    extractIframeUrls(html).forEach((ifUrl) => {
+      extractPlayerJsQualitiesFromString(ifUrl).forEach((q) => found.add(q.mp4));
+    });
+    const re = /https?:\/\/[^\s"'<>]+?\.(?:mp4|m3u8)[^\s"'<>]*/gi;
+    let m;
+    while ((m = re.exec(safeDecode(html))) !== null) {
+      found.add(m[0].replace(/\\\//g, "/"));
+    }
+    return Array.from(found);
+  }
+
+  function extractMp4FromHtml(html) {
+    return extractAllMediaUrls(html)[0] || null;
+  }
+
+  function extractEpisodeUrls(html, pageUrl) {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const map = new Map();
+    doc.querySelectorAll('a[href*="/episode/"]').forEach((a) => {
+      const href = toAbsUrl(a.getAttribute("href"));
+      if (!href || map.has(href)) return;
+      const m = href.match(/\/episode\/(\d+)\.html/i);
+      const num = m ? Number(m[1]) : null;
+      const label = num ? `${num}-qism` : ((a.textContent || "").replace(/\s+/g, " ").trim() || "Qism");
+      map.set(href, { num: num || 999999, title: label, url: href });
+    });
+    if (!map.size && /\/episode\/\d+\.html/i.test(pageUrl)) {
+      const m = pageUrl.match(/\/episode\/(\d+)\.html/i);
+      const num = m ? Number(m[1]) : 1;
+      map.set(pageUrl, { num, title: `${num}-qism`, url: pageUrl });
+    }
+    return Array.from(map.values()).sort((a, b) => a.num - b.num);
+  }
+
+  function extractYouTubeUrls(html) {
+    const found = new Set();
+    const re = /(?:https?:)?\/\/(?:www\.)?(?:youtube\.com\/embed\/|youtu\.be\/)([A-Za-z0-9_-]{6,})/gi;
+    let m;
+    while ((m = re.exec(html)) !== null) found.add(`https://www.youtube.com/watch?v=${m[1]}`);
+    return Array.from(found);
   }
 
   function extractQualities(html, pageUrl) {
-    const doc = new DOMParser().parseFromString(html, "text/html");
     const options = [];
     const seen = new Set();
 
-    // 1. PlayerJS iframe ichidagi 480P / 720P / 1080P sifatlar
-    const iframes = extractIframeUrls(html);
-    iframes.forEach((ifUrl) => {
+    extractIframeUrls(html).forEach((ifUrl) => {
       extractPlayerJsQualitiesFromString(ifUrl).forEach((q) => {
-        const key = "mp4:" + q.mp4;
-        if (seen.has(key)) return;
-        seen.add(key);
+        if (seen.has(q.mp4)) return;
+        seen.add(q.mp4);
         options.push({ title: q.title, url: pageUrl, mp4: q.mp4 });
       });
     });
 
-    // 2. Qo'shimcha MP4/m3u8 havolalar
-    const mediaUrls = extractAllMediaUrls(html);
-    mediaUrls.forEach((mp4, i) => {
-      const key = "mp4:" + mp4;
-      if (seen.has(key)) return;
-      seen.add(key);
-      options.push({
-        title: mediaUrls.length > 1 ? `Manba ${i + 1} (MP4)` : "Avto / Asosiy (MP4)",
-        url: pageUrl,
-        mp4
-      });
+    extractAllMediaUrls(html).forEach((mp4, i) => {
+      if (seen.has(mp4)) return;
+      seen.add(mp4);
+      options.push({ title: `Manba ${i + 1} (MP4)`, url: pageUrl, mp4 });
     });
 
-    // 3. Sifat havolalari
-    doc.querySelectorAll('a[href*="/sifat/"]').forEach((a) => {
-      const href = toAbsUrl(a.getAttribute("href"));
-      const m = href.match(/\/sifat\/([a-z0-9]+)\.html/i);
-      const label = m ? m[1].toUpperCase() + "p" : (a.textContent || "").trim() || "Sifat";
-      const key = "qual:" + href;
-      if (seen.has(key)) return;
-      seen.add(key);
-      options.push({ title: label, url: href, mp4: null });
-    });
-
-    // 4. Boshqa iframe'lar (YouTube emas)
-    iframes.forEach((iframeUrl, i) => {
-      if (/youtube\.com\/embed\/|youtu\.be\//i.test(iframeUrl)) return;
-      if (/playerjs\.html\?file=/i.test(iframeUrl)) return;
-      const key = "if:" + iframeUrl;
-      if (seen.has(key)) return;
-      seen.add(key);
-      options.push({
-        title: iframes.length > 1 ? `Pleer ${i + 1} (iframe)` : "Pleer (iframe)",
-        url: iframeUrl,
-        iframeOnly: true
-      });
-    });
-
-    // 5. YouTube (geo-blok bo'lmasa)
-    if (!hasGeoBlock(html)) {
-      const ytUrls = extractYouTubeUrls(html);
-      ytUrls.forEach((ytUrl, i) => {
-        const key = "yt:" + ytUrl;
-        if (seen.has(key)) return;
-        seen.add(key);
-        options.push({
-          title: ytUrls.length > 1 ? `YouTube ${i + 1} (tashqi)` : "YouTube embed (tashqi)",
-          url: pageUrl,
-          youtubeOnly: true,
-          ytUrl
-        });
+    if (!options.length && !hasGeoBlock(html)) {
+      extractYouTubeUrls(html).forEach((ytUrl, i) => {
+        options.push({ title: `YouTube ${i + 1} (tashqi)`, url: pageUrl, youtubeOnly: true, ytUrl });
       });
     }
-
     return options;
   }
 
   function isServiceUrl(href, title) {
     if (!href.startsWith(SITE_BASE + "/")) return true;
+    if (/\/top(?:[-_]?100)?\.html$/i.test(href)) return true;
+    if (/\/kolleksiya\/(?:aktyorlar|rejissyorlar|yangi-yil-filmlari)?\/?$/i.test(href)) return true;
     if (/\/(sifat|player|user|index\.php|login|register|lostpassword|rules|mualliflarga|copyright|dmca|reklama|kontakty|o-sayte|feedback|qayta-aloqa|top-rated|yuqori-baholanganlar|saytda-reklama-joylashtirish)\b/i.test(href)) return true;
-    if (/^(mualliflarga|qayta\s*aloqa|yuqori\s*baholanganlar|copyright|dmca|reklama)$/i.test(title.trim())) return true;
+    if (/^(top\s*100|aktyorlar|rejissyorlar|mualliflarga|qayta\s*aloqa|yuqori\s*baholanganlar|copyright|dmca|reklama|\d+)$/i.test(title.trim())) return true;
     return false;
   }
 
-  function isNewsUrl(href) {
-    return /\/kino-yangiliklari\//i.test(href);
-  }
-
-  function isSerialUrl(href, title) {
-    return /\/tarjima-seriallar\/|serial|qismlar|qsimlar|mavsum/i.test(href + " " + title);
-  }
-
-  function isCollectionUrl(href) {
-    return /\/kolleksiya\//i.test(href);
-  }
+  function isNewsUrl(href) { return /\/kino-yangiliklari\//i.test(href); }
+  function isSerialUrl(href, title) { return /\/tarjima-seriallar\/|serial|qismlar|qsimlar|mavsum/i.test(href + " " + title); }
 
   function parseList(html, options = {}) {
     const isSearch = Boolean(options.isSearch);
@@ -483,13 +380,14 @@
     const movies = [];
     const fallbackNews = [];
 
-    const selector = isCollectionPage
-      ? 'a[href*="/kolleksiya/"], a[href*=".html"]'
-      : 'a[href*=".html"]';
+    doc.querySelectorAll("header, nav, footer, .header, .menu, .navigation, .pagi, .hero-actions").forEach((n) => n.remove());
 
-    doc.querySelectorAll(selector).forEach((a) => {
-      const rawHref = a.getAttribute("href") || "";
-      const href = toAbsUrl(rawHref);
+    const links = isCollectionPage
+      ? [...doc.querySelectorAll('a[href*="/kolleksiya/"]')]
+      : [...doc.querySelectorAll('a[href*=".html"]')];
+
+    links.forEach((a) => {
+      const href = toAbsUrl(a.getAttribute("href") || "");
       if (!href || pageSeen.has(href)) return;
       if (isCollectionPage && href === SITE_BASE + "/kolleksiya/") return;
 
@@ -505,77 +403,55 @@
       if (!cleanTitle || cleanTitle.length < 2 || isServiceUrl(href, cleanTitle)) return;
 
       const poster = extractImgFromElement(cardRoot, a);
-      pageSeen.add(href);
 
-      const isCollectionItem = isCollectionUrl(href);
+      pageSeen.add(href);
       const item = {
         title: cleanTitle,
         url: href,
         img: poster,
         isNews: isNewsUrl(href),
         isSerial: isSerialUrl(href, cleanTitle),
-        isCollection: isCollectionItem
+        isCollection: isCollectionPage && /\/kolleksiya\/[^/]+\/?$/i.test(href)
       };
-
-      if (item.isNews) {
-        if (isSearch) fallbackNews.push(item);
-      } else {
-        movies.push(item);
-      }
+      if (item.isNews) { if (isSearch) fallbackNews.push(item); }
+      else movies.push(item);
     });
 
-    if (isSearch && movies.length === 0 && fallbackNews.length > 0) {
-      return fallbackNews;
-    }
+    if (isSearch && movies.length === 0 && fallbackNews.length > 0) return fallbackNews;
     return movies;
   }
 
   function playMp4(mp4Url, title) {
     if (window.Lampa && Lampa.Player && typeof Lampa.Player.play === "function") {
       Lampa.Player.play({ title: title || "Kinochilar", url: mp4Url });
-    } else {
-      notify("Lampa pleer topilmadi");
-    }
+    } else notify("Lampa pleer topilmadi");
   }
 
   function openExternalLink(url, label) {
     if (!url) return;
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(url).catch(() => {});
-      }
-    } catch (_) {}
-    try {
-      window.open(url, "_blank", "noopener,noreferrer");
-    } catch (_) {}
+    try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).catch(() => {}); } catch (_) {}
+    try { window.open(url, "_blank", "noopener,noreferrer"); } catch (_) {}
     notify(`${label || "Havola"}: ${url}`);
   }
 
   function pickQualityAndPlay(qualities, title, fallbackUrl) {
-    const mp4Qualities = qualities.filter((q) => q.mp4);
-    const list = mp4Qualities.length ? mp4Qualities : qualities;
-
+    const mp4List = qualities.filter((q) => q.mp4);
+    const list = mp4List.length ? mp4List : qualities;
     if (!list.length) {
-      openExternalLink(fallbackUrl, "Pleer topilmadi");
-      return;
+      return openExternalLink(fallbackUrl, "Pleer topilmadi");
     }
-
     if (list.length === 1 || !window.Lampa || !Lampa.Select) {
       const only = list[0];
-      if (only.mp4) playMp4(only.mp4, `${title} (${only.title})`);
-      else if (only.youtubeOnly) openExternalLink(only.ytUrl || fallbackUrl, "YouTube (tashqi)");
-      else openExternalLink(only.url || fallbackUrl, "Tashqi pleer");
-      return;
+      if (only.mp4) return playMp4(only.mp4, `${title} (${only.title})`);
+      return openExternalLink(only.ytUrl || only.url || fallbackUrl, "Tashqi pleer");
     }
-
     Lampa.Select.show({
       title: `${title} — sifatni tanlang`,
       items: list.map((q) => ({ title: q.title, quality: q })),
       onSelect: (sel) => {
         const q = sel.quality;
         if (q.mp4) playMp4(q.mp4, `${title} (${q.title})`);
-        else if (q.youtubeOnly) openExternalLink(q.ytUrl || fallbackUrl, "YouTube (tashqi)");
-        else openExternalLink(q.url || fallbackUrl, "Tashqi pleer");
+        else openExternalLink(q.ytUrl || q.url || fallbackUrl, "Tashqi pleer");
       },
       onBack: () => { try { Lampa.Controller.toggle("content"); } catch (_) {} }
     });
@@ -583,22 +459,9 @@
 
   async function openEpisodeUrl(episodeUrl, seriesTitle) {
     const epHtml = await fetchHtml(episodeUrl);
-    if (hasGeoBlock(epHtml)) {
-      notify("Bu qism hududiy cheklov sabab Lampa'da ochilmaydi");
-      return;
-    }
-
+    if (hasGeoBlock(epHtml)) return notify("Bu qism hududiy cheklov sabab Lampa'da ochilmaydi");
     const qualities = extractQualities(epHtml, episodeUrl);
-    if (qualities.length) {
-      pickQualityAndPlay(qualities, seriesTitle, episodeUrl);
-      return;
-    }
-
-    const yt = extractYouTubeUrls(epHtml)[0];
-    if (yt) {
-      openExternalLink(yt, "YouTube (tashqi)");
-      return;
-    }
+    if (qualities.length) return pickQualityAndPlay(qualities, seriesTitle, episodeUrl);
     openExternalLink(episodeUrl, "Epizod sahifasi");
   }
 
@@ -607,45 +470,34 @@
       openKinochilarActivity("", item.url.replace(SITE_BASE, "") || "/kolleksiya/", 1);
       return;
     }
-
     try {
       const html = await fetchHtml(item.url);
-
-      if (hasGeoBlock(html)) {
-        notify("Bu film hududiy cheklov sabab Lampa'da ochilmaydi (treyler emas)");
-        return;
-      }
+      if (hasGeoBlock(html)) return notify("Bu film hududiy cheklov sabab Lampa'da ochilmaydi (treyler emas)");
 
       const episodes = extractEpisodeUrls(html, item.url);
-
       if (episodes.length > 1 && window.Lampa && Lampa.Select) {
         Lampa.Select.show({
           title: `${item.title} — qismni tanlang`,
           items: episodes.map((ep) => ({ title: ep.title, ep })),
           onSelect: async (sel) => {
-            try {
-              await openEpisodeUrl(sel.ep.url, `${item.title} — ${sel.ep.title}`);
-            } catch (_) {
-              notify("Qismni ochishda xato");
-            }
+            try { await openEpisodeUrl(sel.ep.url, `${item.title} — ${sel.ep.title}`); }
+            catch (_) { notify("Qismni ochishda xato"); }
           },
           onBack: () => { try { Lampa.Controller.toggle("content"); } catch (_) {} }
         });
         return;
       }
-
       if (episodes.length === 1 && episodes[0].url !== item.url) {
         await openEpisodeUrl(episodes[0].url, `${item.title} — ${episodes[0].title}`);
         return;
       }
 
       const qualities = extractQualities(html, item.url);
-      if (!qualities.length) {
-        openExternalLink(item.url, "Sayt sahifasi (pleer topilmadi)");
-        return;
-      }
+      if (qualities.length) return pickQualityAndPlay(qualities, item.title, item.url);
 
-      pickQualityAndPlay(qualities, item.title, item.url);
+      const directMp4 = extractMp4FromHtml(html);
+      if (directMp4) return playMp4(directMp4, item.title);
+      openExternalLink(item.url, "Sayt sahifasi");
     } catch (_) {
       notify("Kino/serial ochishda xato");
     }
@@ -672,14 +524,12 @@
   function openCustomSearchModal(initialQuery, onSubmit) {
     if (!$) return;
     $("#kinochilar-search-modal").remove();
-
     const presets = ["qora", "ishq", "qutqaruv", "vampir", "muhabbat", "qiroli"];
     const rows = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
-
     const modal = $(`
       <div id="kinochilar-search-modal" style="position:fixed;inset:0;z-index:999999;background:rgba(0,0,0,0.88);display:flex;align-items:center;justify-content:center;padding:16px">
         <div style="width:100%;max-width:660px;max-height:92vh;overflow-y:auto;background:#181818;border:1px solid rgba(255,255,255,0.2);border-radius:12px;padding:18px;color:#fff">
-          <div style="font-size:18px;font-weight:700;margin-bottom:10px">Kino qidirish (klaviatura + takliflar)</div>
+          <div style="font-size:18px;font-weight:700;margin-bottom:10px">Kino qidirish</div>
           <input id="kinochilar-modal-input" type="text" autocomplete="off" spellcheck="false"
             value="${String(initialQuery || "").replace(/"/g, "&quot;")}" placeholder="Masalan: qora..."
             style="width:100%;box-sizing:border-box;padding:12px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.35);background:#101010;color:#fff;font-size:16px;outline:none">
@@ -688,11 +538,7 @@
             ${presets.map((p) => `<div class="kc-preset selector" data-q="${p}" style="padding:6px 12px;border-radius:999px;background:#2b2b2b;font-size:13px;cursor:pointer">${p}</div>`).join("")}
           </div>
           <div style="display:flex;flex-direction:column;gap:6px;margin-top:10px">
-            ${rows.map((r) => `
-              <div style="display:flex;gap:5px;justify-content:center">
-                ${r.split("").map((k) => `<div class="kc-key selector" data-k="${k}" style="width:38px;height:38px;display:flex;align-items:center;justify-content:center;border-radius:6px;background:#242424;font-size:14px;cursor:pointer">${k}</div>`).join("")}
-              </div>
-            `).join("")}
+            ${rows.map((r) => `<div style="display:flex;gap:5px;justify-content:center">${r.split("").map((k) => `<div class="kc-key selector" data-k="${k}" style="width:38px;height:38px;display:flex;align-items:center;justify-content:center;border-radius:6px;background:#242424;font-size:14px;cursor:pointer">${k}</div>`).join("")}</div>`).join("")}
             <div style="display:flex;gap:6px;justify-content:center">
               <div class="kc-space selector" style="padding:0 18px;height:38px;display:flex;align-items:center;border-radius:6px;background:#242424;font-size:13px;cursor:pointer">Bo‘sh joy</div>
               <div class="kc-back selector" style="padding:0 14px;height:38px;display:flex;align-items:center;border-radius:6px;background:#3a2222;font-size:14px;cursor:pointer">⌫</div>
@@ -706,95 +552,41 @@
         </div>
       </div>
     `);
-
     const inputEl = modal.find("#kinochilar-modal-input");
     const sugBox = modal.find("#kc-suggestions");
     let debounceTimer = null;
-
-    const restoreController = () => {
-      try { Lampa.Controller.toggle("content"); } catch (_) {}
-    };
-    const closeModal = () => {
-      clearTimeout(debounceTimer);
-      modal.remove();
-      restoreController();
-    };
-    const submitValue = (val) => {
-      const q = String(val || "").trim();
-      clearTimeout(debounceTimer);
-      modal.remove();
-      restoreController();
-      if (q && typeof onSubmit === "function") onSubmit(q);
-    };
-
-    const renderSuggestions = (list) => {
-      sugBox.empty();
-      if (!list || !list.length) return;
-      list.forEach((it) => {
-        const tag = it.isNews ? "Yangilik" : (it.isCollection ? "To‘plam" : (it.isSerial ? "Serial" : "Film"));
-        const row = $(`
-          <div class="kc-sug selector" style="padding:8px 12px;border-radius:6px;background:#232323;cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-size:13px">
-            <span>${it.title}</span>
-            <span style="opacity:0.6;font-size:11px">${tag}</span>
-          </div>
-        `);
-        row.on("click hover:enter", () => {
-          clearTimeout(debounceTimer);
-          modal.remove();
-          restoreController();
-          openMovie(it);
-        });
-        sugBox.append(row);
-      });
-    };
-
-    const scheduleSuggest = () => {
+    const restore = () => { try { Lampa.Controller.toggle("content"); } catch (_) {} };
+    const close = () => { clearTimeout(debounceTimer); modal.remove(); restore(); };
+    const submit = (val) => { const q = String(val || "").trim(); close(); if (q && onSubmit) onSubmit(q); };
+    const schedule = () => {
       clearTimeout(debounceTimer);
       const q = String(inputEl.val() || "").trim();
-      if (q.length < 2) { sugBox.empty(); return; }
+      if (q.length < 2) return sugBox.empty();
       debounceTimer = setTimeout(async () => {
         const list = await fetchLiveSuggestions(q);
-        renderSuggestions(list);
+        sugBox.empty();
+        list.forEach((it) => {
+          const row = $(`<div class="kc-sug selector" style="padding:8px 12px;border-radius:6px;background:#232323;cursor:pointer;display:flex;justify-content:space-between;font-size:13px"><span>${it.title}</span><span style="opacity:0.6;font-size:11px">${it.isNews ? "Yangilik" : (it.isSerial ? "Serial" : "Film")}</span></div>`);
+          row.on("click hover:enter", () => { close(); openMovie(it); });
+          sugBox.append(row);
+        });
       }, 350);
     };
-
-    modal.find(".kc-key").on("click hover:enter", function () {
-      inputEl.val((inputEl.val() || "") + $(this).attr("data-k"));
-      scheduleSuggest();
-    });
-    modal.find(".kc-space").on("click hover:enter", () => { inputEl.val((inputEl.val() || "") + " "); });
-    modal.find(".kc-back").on("click hover:enter", () => {
-      inputEl.val(String(inputEl.val() || "").slice(0, -1));
-      scheduleSuggest();
-    });
+    modal.find(".kc-key").on("click hover:enter", function () { inputEl.val((inputEl.val() || "") + $(this).attr("data-k")); schedule(); });
+    modal.find(".kc-space").on("click hover:enter", () => inputEl.val((inputEl.val() || "") + " "));
+    modal.find(".kc-back").on("click hover:enter", () => { inputEl.val(String(inputEl.val() || "").slice(0, -1)); schedule(); });
     modal.find(".kc-clear").on("click hover:enter", () => { inputEl.val(""); sugBox.empty(); });
-    modal.find(".kc-cancel").on("click hover:enter", closeModal);
-    modal.find(".kc-ok").on("click hover:enter", () => submitValue(inputEl.val()));
-    modal.find(".kc-preset").on("click hover:enter", function () {
-      submitValue($(this).attr("data-q"));
-    });
-
+    modal.find(".kc-cancel").on("click hover:enter", close);
+    modal.find(".kc-ok").on("click hover:enter", () => submit(inputEl.val()));
+    modal.find(".kc-preset").on("click hover:enter", function () { submit($(this).attr("data-q")); });
     inputEl.on("keydown keyup keypress input", (e) => {
       e.stopPropagation();
-      if (e.type === "keydown" && (e.key === "Enter" || e.keyCode === 13)) {
-        e.preventDefault();
-        submitValue(e.target.value);
-      } else if (e.type === "keydown" && (e.key === "Escape" || e.keyCode === 27)) {
-        e.preventDefault();
-        closeModal();
-      } else if (e.type === "input") {
-        scheduleSuggest();
-      }
+      if (e.type === "keydown" && (e.key === "Enter" || e.keyCode === 13)) { e.preventDefault(); submit(e.target.value); }
+      else if (e.type === "keydown" && (e.key === "Escape" || e.keyCode === 27)) { e.preventDefault(); close(); }
+      else if (e.type === "input") schedule();
     });
-
     $("body").append(modal);
-    setTimeout(() => {
-      try {
-        const domInput = inputEl.get(0);
-        if (domInput) domInput.focus();
-      } catch (_) {}
-      scheduleSuggest();
-    }, 60);
+    setTimeout(() => { try { inputEl.get(0).focus(); } catch (_) {} schedule(); }, 60);
   }
 
   function KinochilarComponent(object) {
@@ -812,71 +604,43 @@
       if ($ && html.find) html.find(".kinochilar-body").remove();
       const body = $('<div class="kinochilar-body" style="flex:1;min-height:0;overflow-y:auto"></div>');
       html.append(body);
-
-      const isSearch = Boolean(currentQuery);
-      const req = isSearch
+      const req = currentQuery
         ? fetchSearchHtml(currentQuery, currentPage)
         : fetchHtml(buildPageUrl(currentUrl || SITE_BASE, currentPage));
-
-      req
-        .then((pageHtml) => {
-          items = parseList(pageHtml, { isSearch, isCollectionPage });
-          maxPage = extractMaxPage(pageHtml, currentPage);
-          this.build(body);
-        })
-        .catch(() => {
-          body.append('<div style="padding:20px">Yuklashda xato</div>');
-          this.activity.loader(false);
-          this.activity.toggle();
-        });
+      req.then((pageHtml) => {
+        items = parseList(pageHtml, { isSearch: Boolean(currentQuery), isCollectionPage });
+        maxPage = extractMaxPage(pageHtml, currentPage);
+        this.build(body);
+      }).catch(() => {
+        body.append('<div style="padding:20px">Yuklashda xato</div>');
+        this.activity.loader(false);
+        this.activity.toggle();
+      });
     };
 
     this.create = function () {
       if ($) {
-        const filterBarHtml = isCollectionPage
-          ? `
-            <div style="display:flex;flex-wrap:wrap;gap:6px;padding-top:4px;border-top:1px solid rgba(255,255,255,0.08)">
-              ${COLLECTION_FILTERS.map((f) => {
-                const active = currentPath === f.path;
-                return `<div class="kc-col-filter selector" data-path="${f.path}" style="padding:5px 10px;border-radius:6px;background:${active ? "#1f6feb" : "#1e1e1e"};color:#fff;font-size:12px;cursor:pointer">${f.label}</div>`;
-              }).join("")}
-            </div>
-          `
+        const filterBar = isCollectionPage
+          ? `<div style="display:flex;flex-wrap:wrap;gap:6px;padding-top:4px;border-top:1px solid rgba(255,255,255,0.08)">${COLLECTION_FILTERS.map((f) => `<div class="kc-col-filter selector" data-path="${f.path}" style="padding:5px 10px;border-radius:6px;background:${currentPath === f.path ? "#1f6feb" : "#1e1e1e"};color:#fff;font-size:12px;cursor:pointer">${f.label}</div>`).join("")}</div>`
           : "";
-
         const bar = $(`
           <div style="display:flex;flex-direction:column;gap:8px;padding:12px 16px;background:rgba(255,255,255,0.04)">
             <div style="display:flex;gap:10px;align-items:center">
-              <div class="kinochilar-search-btn selector" style="flex:1;padding:10px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:#181818;color:#fff;font-size:15px;cursor:pointer">
-                ${currentQuery ? "Qidiruv: " + currentQuery.replace(/</g, "&lt;") : "Kino qidirish (bosing)..."}
-              </div>
+              <div class="kinochilar-search-btn selector" style="flex:1;padding:10px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:#181818;color:#fff;font-size:15px;cursor:pointer">${currentQuery ? "Qidiruv: " + currentQuery.replace(/</g, "&lt;") : "Kino qidirish (bosing)..."}</div>
               <div class="kinochilar-reset-btn selector" style="padding:10px 14px;border-radius:8px;background:#333;color:#fff;cursor:pointer">Barchasi</div>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:8px">
-              ${CATEGORIES.map((c) => {
-                const active = !currentQuery && currentPath === c.path;
-                return `<div class="kc-cat-btn selector" data-path="${c.path}" style="padding:6px 12px;border-radius:999px;background:${active ? "#e50914" : "#262626"};color:#fff;font-size:13px;cursor:pointer">${c.label}</div>`;
-              }).join("")}
+              ${CATEGORIES.map((c) => `<div class="kc-cat-btn selector" data-path="${c.path}" style="padding:6px 12px;border-radius:999px;background:${!currentQuery && currentPath === c.path ? "#e50914" : "#262626"};color:#fff;font-size:13px;cursor:pointer">${c.label}</div>`).join("")}
             </div>
-            ${filterBarHtml}
+            ${filterBar}
           </div>
         `);
-
-        bar.find(".kinochilar-search-btn").on("hover:enter click", () => {
-          openCustomSearchModal(currentQuery, (q) => openKinochilarActivity(q, "/", 1));
-        });
-        bar.find(".kinochilar-reset-btn").on("hover:enter click", () => {
-          openKinochilarActivity("", "/", 1);
-        });
-        bar.find(".kc-cat-btn").on("hover:enter click", function () {
-          openKinochilarActivity("", $(this).attr("data-path") || "/", 1);
-        });
-        bar.find(".kc-col-filter").on("hover:enter click", function () {
-          openKinochilarActivity("", $(this).attr("data-path") || "/kolleksiya/", 1);
-        });
+        bar.find(".kinochilar-search-btn").on("hover:enter click", () => openCustomSearchModal(currentQuery, (q) => openKinochilarActivity(q, "/", 1)));
+        bar.find(".kinochilar-reset-btn").on("hover:enter click", () => openKinochilarActivity("", "/", 1));
+        bar.find(".kc-cat-btn").on("hover:enter click", function () { openKinochilarActivity("", $(this).attr("data-path") || "/", 1); });
+        bar.find(".kc-col-filter").on("hover:enter click", function () { openKinochilarActivity("", $(this).attr("data-path") || "/kolleksiya/", 1); });
         html.append(bar);
       }
-
       loadContent();
       return this.render();
     };
@@ -885,13 +649,10 @@
       if (!$) return;
       const grid = $('<div class="kinochilar-grid" style="display:flex;flex-wrap:wrap;gap:16px;padding:16px;padding-bottom:24px"></div>');
       if (!items.length) grid.append('<div style="padding:20px">Bu sahifada film topilmadi</div>');
-
       items.forEach((item) => {
         const initialSrc = item.img ? proxyImageUrl(item.img) : "";
-        const badge = item.isNews
-          ? `<div style="font-size:10px;color:#f5a623;margin-top:4px">Yangilik</div>`
-          : (item.isCollection
-            ? `<div style="font-size:10px;color:#58a6ff;margin-top:4px">To‘plam</div>`
+        const badge = item.isNews ? `<div style="font-size:10px;color:#f5a623;margin-top:4px">Yangilik</div>`
+          : (item.isCollection ? `<div style="font-size:10px;color:#58a6ff;margin-top:4px">To‘plam</div>`
             : (item.isSerial ? `<div style="font-size:10px;color:#4ea8de;margin-top:4px">Serial</div>` : ""));
         const card = $(`
           <div class="selector" style="width:180px;cursor:pointer;flex-shrink:0">
@@ -902,7 +663,6 @@
             ${badge}
           </div>
         `);
-
         const imgNode = card.find("img");
         let step = 0;
         imgNode.on("error", function () {
@@ -915,38 +675,25 @@
             this.parentElement.innerHTML = `<div style="font-size:11px;opacity:0.6;margin-bottom:6px">POSTER YO‘Q</div><div>${item.title}</div>`;
           }
         });
-
         card.on("hover:enter click", () => openMovie(item));
         grid.append(card);
       });
-
-      const pageLabel = maxPage ? `${currentPage}/${maxPage}-sahifa` : `${currentPage}-sahifa`;
       const pager = $(`
         <div style="display:flex;gap:12px;align-items:center;justify-content:center;padding:12px 16px 80px">
           ${currentPage > 1 ? `<div class="kc-prev selector" style="padding:10px 18px;border-radius:8px;background:#333;color:#fff;cursor:pointer">Oldingi (${currentPage - 1})</div>` : ""}
-          <div style="padding:10px 14px;color:#bbb;font-size:14px">${pageLabel} (${items.length} ta)</div>
+          <div style="padding:10px 14px;color:#bbb;font-size:14px">${maxPage ? `${currentPage}/${maxPage}-sahifa` : `${currentPage}-sahifa`} (${items.length} ta)</div>
           <div class="kc-next selector" style="padding:10px 18px;border-radius:8px;background:#e50914;color:#fff;font-weight:600;cursor:pointer">Keyingi (${currentPage + 1})</div>
         </div>
       `);
-
-      pager.find(".kc-prev").on("hover:enter click", () => {
-        openKinochilarActivity(currentQuery, currentPath, currentPage - 1);
-      });
-      pager.find(".kc-next").on("hover:enter click", () => {
-        openKinochilarActivity(currentQuery, currentPath, currentPage + 1);
-      });
-
+      pager.find(".kc-prev").on("hover:enter click", () => openKinochilarActivity(currentQuery, currentPath, currentPage - 1));
+      pager.find(".kc-next").on("hover:enter click", () => openKinochilarActivity(currentQuery, currentPath, currentPage + 1));
       const container = $('<div></div>').append(grid).append(pager);
-
       try {
         if (typeof scroll.clear === "function") scroll.clear();
         scroll.append(container);
         body.empty().append(scroll.render());
         if (typeof scroll.update === "function") scroll.update();
-      } catch (_) {
-        body.empty().append(container);
-      }
-
+      } catch (_) { body.empty().append(container); }
       this.activity.loader(false);
       this.activity.toggle();
     };
@@ -954,10 +701,7 @@
     this.render = () => html;
     this.start = () => {
       try {
-        Lampa.Controller.add("content", {
-          toggle: () => Lampa.Controller.collectionSet(html),
-          back: () => Lampa.Activity.backward()
-        });
+        Lampa.Controller.add("content", { toggle: () => Lampa.Controller.collectionSet(html), back: () => Lampa.Activity.backward() });
         Lampa.Controller.toggle("content");
       } catch (_) {}
     };
@@ -974,12 +718,7 @@
     if (!$ || document.getElementById("kinochilar-menu-item")) return;
     const menuList = $(".menu .menu__list").first();
     if (!menuList.length) return;
-    const item = $(`
-      <li id="kinochilar-menu-item" class="menu__item selector" data-action="kinochilar">
-        <div class="menu__ico"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M4 6h16v12H4z"/></svg></div>
-        <div class="menu__text">Kinochilar</div>
-      </li>
-    `);
+    const item = $(`<li id="kinochilar-menu-item" class="menu__item selector" data-action="kinochilar"><div class="menu__ico"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M4 6h16v12H4z"/></svg></div><div class="menu__text">Kinochilar</div></li>`);
     item.on("hover:enter click", () => openKinochilarActivity("", "/", 1));
     menuList.append(item);
   }
