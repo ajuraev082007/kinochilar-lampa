@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Kinochilar
-// @version     0.8.5
-// @description Kinochilar.com uchun Lampa plagini (0.8.2 base + /player/iframe/ vs.file resolver)
+// @version     0.8.6
+// @description Kinochilar.com uchun Lampa plagini (0.8.2 base + /player/iframe/ vs.file + click/focus fix)
 // ==/UserScript==
 
 (function () {
@@ -556,15 +556,10 @@
     if (!mp4Url) return notify("Video havola bo‘sh");
     if (window.Lampa && Lampa.Player && typeof Lampa.Player.play === "function") {
       try {
-        const payload = {
+        Lampa.Player.play({
           title: title || "Kinochilar",
-          url: mp4Url,
-          quality: { [title || "Auto"]: mp4Url }
-        };
-        Lampa.Player.play(payload);
-        if (typeof Lampa.Player.playlist === "function") {
-          Lampa.Player.playlist([payload]);
-        }
+          url: mp4Url
+        });
       } catch (e) {
         console.error("[Kinochilar] playMp4:", e);
         notify("Pleer xatosi: " + (e && e.message ? e.message : "ochib bo‘lmadi"));
@@ -621,6 +616,7 @@
 
   async function openMovie(item) {
     if (!item || !item.url) return notify("Havola topilmadi");
+    console.log("[Kinochilar] openMovie:", item.title, item.url);
     if (item.isCollection) {
       openKinochilarActivity("", item.url.replace(SITE_BASE, "") || "/kolleksiya/", 1);
       return;
@@ -840,7 +836,19 @@
             this.parentElement.innerHTML = `<div style="font-size:11px;opacity:0.6;margin-bottom:6px">POSTER YO‘Q</div><div>${item.title}</div>`;
           }
         });
-        card.on("hover:enter click", () => openMovie(item));
+
+        let lastTap = 0;
+        const triggerOpen = (e) => {
+          const now = Date.now();
+          if (now - lastTap < 400) return;
+          lastTap = now;
+          if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+          openMovie(item);
+        };
+        card.on("hover:enter", triggerOpen);
+        if (card[0] && typeof card[0].addEventListener === "function") {
+          card[0].addEventListener("click", triggerOpen, true);
+        }
         grid.append(card);
       });
       const pageLabel = maxPage ? `${currentPage}/${maxPage}-sahifa` : `${currentPage}-sahifa`;
@@ -867,7 +875,13 @@
     this.render = () => html;
     this.start = () => {
       try {
-        Lampa.Controller.add("content", { toggle: () => Lampa.Controller.collectionSet(html), back: () => Lampa.Activity.backward() });
+        Lampa.Controller.add("content", {
+          toggle: () => {
+            Lampa.Controller.collectionSet(html);
+            Lampa.Controller.collectionFocus(false, html);
+          },
+          back: () => Lampa.Activity.backward()
+        });
         Lampa.Controller.toggle("content");
       } catch (_) {}
     };
